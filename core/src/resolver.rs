@@ -978,30 +978,6 @@ fn calculate_similarity(a: &str, b: &str) -> f64 {
     1.0 - row[short.len()] as f64 / a_len.max(b_len) as f64
 }
 
-#[cfg(test)]
-mod similarity_tests {
-    use super::calculate_similarity;
-
-    #[test]
-    fn compare_by_character_and_normalize_by_the_full_input() {
-        for (a, b, expected) in [
-            ("", "", 1.0),
-            ("", "example", 0.0),
-            ("同1", "同2", 0.5),
-            ("患者", "病人", 0.0),
-            ("école", "éco🙂le", 5.0 / 6.0),
-            ("kitten", "sitting", 4.0 / 7.0),
-            ("urn:abc:x", "urn:abd:x", 8.0 / 9.0),
-        ] {
-            assert!(
-                (calculate_similarity(a, b) - expected).abs() < f64::EPSILON,
-                "{a} / {b}"
-            );
-            assert_eq!(calculate_similarity(a, b), calculate_similarity(b, a));
-        }
-    }
-}
-
 /// Order two versions: as semver when both parse, else segment by segment
 /// (numbers numerically).
 fn compare_versions(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
@@ -1081,5 +1057,29 @@ mod tests {
         assert!(resolver.looks_like_version("2.1"));
         assert!(!resolver.looks_like_version("patient"));
         assert!(!resolver.looks_like_version("v"));
+    }
+}
+
+#[cfg(test)]
+mod similarity_tests {
+    use super::calculate_similarity;
+
+    #[test]
+    fn compare_by_character_and_normalize_by_the_full_input() {
+        for (a, b, expected) in [
+            ("", "", 1.0),
+            ("", "example", 0.0),
+            ("同1", "同2", 0.5),
+            ("患者", "病人", 0.0),
+            ("école", "éco🙂le", 5.0 / 6.0),
+            ("kitten", "sitting", 4.0 / 7.0),
+            ("urn:abc:x", "urn:abd:x", 8.0 / 9.0),
+        ] {
+            assert!(
+                (calculate_similarity(a, b) - expected).abs() < f64::EPSILON,
+                "{a} / {b}"
+            );
+            assert_eq!(calculate_similarity(a, b), calculate_similarity(b, a));
+        }
     }
 }

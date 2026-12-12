@@ -909,3 +909,46 @@ async fn configured_package_priority_breaks_ties_only_after_filtering_release_an
         assert_eq!(resolved.package_info.name, "next.pkg");
     }
 }
+
+#[tokio::test]
+async fn prefix_reads_match_literal_case_sensitive_unicode_paths() {
+    let dir = setup_test_env();
+    let storage = SqliteStorage::new(StorageConfig {
+        cache_dir: dir.path().join("cache"),
+        packages_dir: dir.path().join("packages"),
+        max_cache_size: "100MB".into(),
+        connection_pool_size: 2,
+        fhir_cache_compat: false,
+    })
+    .await
+    .unwrap();
+    let stem = "https://example.org/ValueSet/Δ_A%25[*]?v=";
+    for (name, canonical) in [
+        ("first", format!("{stem}1")),
+        ("second", format!("{stem}2")),
+        ("case", stem.replace("_A", "_a")),
+        ("wildcard", stem.replace("_A%25", "xA/")),
+        ("neighbor", "https://example.org/ValueSet/Я".to_owned()),
+    ] {
+        storage
+            .add_package(value_set_package(&dir, name, &canonical, "1.0.0"))
+            .await
+            .unwrap();
+    }
+    let mut hits = storage
+        .find_by_base_url(stem)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.package_name)
+        .collect::<Vec<_>>();
+    hits.sort();
+    assert_eq!(hits, ["first", "second"]);
+    assert!(
+        storage
+            .find_by_base_url(&format!("{stem}0"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

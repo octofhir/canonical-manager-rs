@@ -892,22 +892,21 @@ impl SqliteStorage {
 
     #[tracing::instrument(name = "sqlite.find_by_base_url", skip(self), fields(base = %base_url))]
     pub async fn find_by_base_url(&self, base_url: &str) -> Result<Vec<ResourceIndex>> {
-        // Escape LIKE metacharacters in the user-supplied prefix: `%` and
-        // `_` would otherwise act as wildcards inside `LIKE`, matching
-        // unintended rows when a canonical URL happens to contain those
-        // characters. Backslash is the escape character (declared via
-        // `ESCAPE '\'`). `\` itself must also be escaped.
-        let escaped = base_url
-            .replace('\\', r"\\")
-            .replace('%', r"\%")
-            .replace('_', r"\_");
-        let pattern = format!("{escaped}%");
+        // The URL index uses binary ordering. Seek to the first possible
+        // match and stop at the first different prefix. This keeps path case,
+        // escaped characters and Unicode literal, with no LIKE table scan.
+        let prefix = base_url.to_owned();
         self.with_connection(move |conn| {
-            let query = format!("{} WHERE r.url LIKE ?1 ESCAPE '\\'", Self::RESOURCE_SELECT);
-            let mut stmt = conn.prepare(&query)?;
-            let results = stmt
-                .query_map(rusqlite::params![pattern], extract_resource_index)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let query = format!("{} WHERE r.url >= ?1 ORDER BY r.url", Self::RESOURCE_SELECT);
+            let mut stmt = conn.prepare_cached(&query)?;
+            let mut rows = stmt.query(rusqlite::params![prefix])?;
+            let mut results = Vec::new();
+            while let Some(row) = rows.next()? {
+                if !matches!(row.get_ref(0)?, rusqlite::types::ValueRef::Text(url) if url.starts_with(prefix.as_bytes())) {
+                    break;
+                }
+                results.push(extract_resource_index(row)?);
+            }
             Ok(results)
         })
         .await

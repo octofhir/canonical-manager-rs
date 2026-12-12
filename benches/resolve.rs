@@ -1,9 +1,7 @@
 //! Canonical-URL resolve benchmarks.
 //!
 //! Pre-populates a SQLite-backed storage with synthetic packages, then
-//! drives `find_resource` (the exact-match hot path) over a uniform
-//! shuffle of known URLs. P50/P99 are reported by criterion's default
-//! statistics.
+//! measures exact and prefix reads over known URLs and missing keys.
 //!
 //! Run with `cargo bench --bench resolve`. To include the trigram index,
 //! run `cargo bench --bench resolve --features fuzzy-search`.
@@ -47,6 +45,27 @@ fn bench_resolve(c: &mut Criterion) {
                     .unwrap();
                 black_box(r);
             });
+        });
+    });
+    group.bench_function("prefix_hit", |b| {
+        b.iter(|| {
+            let url = &urls[idx % urls.len()];
+            idx = idx.wrapping_add(1);
+            black_box(
+                runtime
+                    .block_on(fixture.storage.find_by_base_url(url))
+                    .unwrap(),
+            );
+        });
+    });
+    group.bench_function("prefix_miss", |b| {
+        b.iter(|| {
+            let result = runtime.block_on(
+                fixture
+                    .storage
+                    .find_by_base_url("http://example.com/StructureDefinition/absent"),
+            );
+            black_box(result.unwrap());
         });
     });
     group.finish();

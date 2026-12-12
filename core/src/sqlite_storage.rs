@@ -608,152 +608,68 @@ impl SqliteStorage {
         .await
     }
 
+    /// Install a package once, preserving a prior install of the same name and version.
     pub async fn add_package(&self, package: ExtractedPackage) -> Result<()> {
-        let package_name = package.name.clone();
-        let package_version = package.version.clone();
-
-        // Check if package already exists
-        let name_check = package_name.clone();
-        let version_check = package_version.clone();
-        let exists: bool = self
-            .with_connection(move |conn| {
-                conn.query_row(
-                    "SELECT 1 FROM packages WHERE name = ?1 AND version = ?2",
-                    rusqlite::params![name_check, version_check],
-                    |_| Ok(true),
-                )
-                .optional()
-            })
-            .await?
-            .unwrap_or(false);
-
-        if exists {
-            info!(
-                "Package {}@{} already exists, skipping",
-                package_name, package_version
-            );
-            return Ok(());
-        }
-
-        let fhir_version = package
-            .manifest
-            .fhir_versions
-            .as_ref()
-            .and_then(|versions| versions.first())
-            .cloned()
-            .unwrap_or_else(|| "4.0.1".to_string());
-
-        let resource_data = self
-            .build_resource_rows_with_raw(
-                &package.resources,
-                &package.extraction_path,
-                &package.raw_bytes,
-            )
-            .await?;
-
-        let manifest_json = serde_json::to_string(&package.manifest).map_err(|e| {
-            FcmError::Storage(StorageError::IoError {
-                message: format!("Failed to serialize manifest: {e}"),
-            })
-        })?;
-        let manifest_hash = ContentHash::from_bytes(manifest_json.as_bytes());
-        let (manifest_blob, manifest_size) = self.store_manifest(&package).await?;
-        let installed_at = Utc::now().to_rfc3339();
-        let resource_count = resource_data.len();
-
-        let name_tx = package_name.clone();
-        let version_tx = package_version.clone();
-        let fhir_version_tx = fhir_version.clone();
-        let manifest_hash_hex = manifest_hash.to_hex();
-
-        let now = installed_at.clone();
-        self.with_connection(move |conn| {
-            let tx = conn.transaction()?;
-
-            tx.execute(
-                "INSERT INTO packages (name, version, fhir_version, manifest_hash, installed_at, resource_count, priority)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                rusqlite::params![
-                    &name_tx,
-                    &version_tx,
-                    &fhir_version_tx,
-                    &manifest_hash_hex,
-                    &installed_at,
-                    resource_count,
-                    0,  // default priority
-                ],
-            )?;
-            let package_id = tx.last_insert_rowid();
-
-            for r in resource_data {
-                let sd_impose_profiles_json = r.sd_impose_profiles
-                    .as_ref()
-                    .map(|v| serde_json::to_string(v).unwrap_or_default());
-                let sd_characteristics_json = r.sd_characteristics
-                    .as_ref()
-                    .map(|v| serde_json::to_string(v).unwrap_or_default());
-
-                tx.execute(
-                    r#"INSERT OR REPLACE INTO resources (
-                        resource_type, id, url, name, version,
-                        sd_kind, sd_derivation, sd_type, sd_base_definition, sd_abstract,
-                        sd_impose_profiles, sd_characteristics, sd_flavor,
-                        package_name, package_version, fhir_version,
-                        content_hash, content_path, blob_hash, id_lower, name_lower
-                    ) VALUES (
-                        ?1, ?2, ?3, ?4, ?5,
-                        ?6, ?7, ?8, ?9, ?10,
-                        ?11, ?12, ?13,
-                        ?14, ?15, ?16,
-                        ?17, ?18, ?19, ?20, ?21
-                    )"#,
-                    rusqlite::params![
-                        &r.resource_type,
-                        &r.id,
-                        &r.url,
-                        &r.name,
-                        &r.version,
-                        &r.sd_kind,
-                        &r.sd_derivation,
-                        &r.sd_type,
-                        &r.sd_base_definition,
-                        r.sd_abstract.map(|b| if b { 1 } else { 0 }),
-                        &sd_impose_profiles_json,
-                        &sd_characteristics_json,
-                        &r.sd_flavor,
-                        &name_tx,
-                        &version_tx,
-                        &fhir_version_tx,
-                        &r.content_hash,
-                        &r.content_path,
-                        &r.blob_hash,
-                        &r.id_lower,
-                        &r.name_lower,
-                    ],
-                )?;
-
-                if let (Some(blob), Some(relpath)) = (r.blob_hash.as_ref(), r.package_relpath.as_ref()) {
-                    upsert_blob_and_file(&tx, package_id, blob, r.blob_size, relpath, "resource", &now)?;
-                }
-            }
-            upsert_blob_and_file(&tx, package_id, &manifest_blob, manifest_size, MANIFEST_PATH, "manifest", &now)?;
-
-            tx.commit()?;
-            Ok(())
-        })
-        .await?;
-
-        info!(
-            "Package {}@{} added to SQLite ({} resources)",
-            package_name, package_version, resource_count
-        );
-        Ok(())
+        self.index_packages(vec![package]).await.map(|_| ())
     }
 
+    /// Commit all new package indexes in one transaction. Existing package
+    /// coordinates are immutable until explicitly removed. Repeated entries
+    /// in the same batch use the first copy.
     #[tracing::instrument(name = "sqlite.add_packages_batch", skip_all, fields(count = packages.len()))]
     pub async fn add_packages_batch(&self, packages: Vec<ExtractedPackage>) -> Result<()> {
         info!("Adding {} packages in batch mode", packages.len());
         let start = std::time::Instant::now();
+
+        let package_count = self.index_packages(packages).await?;
+        let duration = start.elapsed();
+        info!(
+            "Batch indexing completed: {} packages in {:?}",
+            package_count, duration
+        );
+
+        #[cfg(feature = "metrics")]
+        {
+            metrics::histogram!("batch_indexing_latency_ms")
+                .record(duration.as_secs_f64() * 1000.0);
+            metrics::counter!("batch_indexed_packages").increment(package_count as u64);
+        }
+
+        Ok(())
+    }
+
+    // Accept owned batches and borrowed individual packages without cloning
+    // the resource trees or their original bytes.
+    async fn index_packages<P: std::borrow::Borrow<ExtractedPackage>>(
+        &self,
+        packages: Vec<P>,
+    ) -> Result<usize> {
+        if packages.is_empty() {
+            return Ok(0);
+        }
+        let keys: Vec<_> = packages
+            .iter()
+            .map(|input| {
+                let package = input.borrow();
+                (package.name.clone(), package.version.clone())
+            })
+            .collect();
+
+        // Skip duplicate CAS work before touching files. The transaction also
+        // checks the unique key in case another install wins the race.
+        let include = self
+            .with_connection(move |conn| {
+                let mut seen = std::collections::HashSet::with_capacity(keys.len());
+                let mut exists =
+                    conn.prepare_cached("SELECT 1 FROM packages WHERE name = ?1 AND version = ?2")?;
+                keys.into_iter()
+                    .map(|key| {
+                        let installed = exists.exists(rusqlite::params![&key.0, &key.1])?;
+                        Ok(!installed && seen.insert(key))
+                    })
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await?;
 
         // Build batch data with new schema
         struct BatchPackage {
@@ -769,7 +685,11 @@ impl SqliteStorage {
 
         let mut batch_data: Vec<BatchPackage> = Vec::new();
 
-        for package in packages {
+        for (input, include) in packages.into_iter().zip(include) {
+            if !include {
+                continue;
+            }
+            let package = input.borrow();
             let fhir_version = package
                 .manifest
                 .fhir_versions
@@ -792,11 +712,11 @@ impl SqliteStorage {
                     &package.raw_bytes,
                 )
                 .await?;
-            let (manifest_blob, manifest_size) = self.store_manifest(&package).await?;
+            let (manifest_blob, manifest_size) = self.store_manifest(package).await?;
 
             batch_data.push(BatchPackage {
-                name: package.name,
-                version: package.version,
+                name: package.name.clone(),
+                version: package.version.clone(),
                 fhir_version,
                 manifest_hash: manifest_hash.to_hex(),
                 manifest_blob,
@@ -806,13 +726,17 @@ impl SqliteStorage {
             });
         }
 
-        let package_count = batch_data.len();
+        if batch_data.is_empty() {
+            return Ok(0);
+        }
         self.with_connection(move |conn| {
             let tx = conn.transaction()?;
+            let mut inserted = 0usize;
 
             let mut package_stmt = tx.prepare(
-                "INSERT OR REPLACE INTO packages (name, version, fhir_version, manifest_hash, installed_at, resource_count, priority)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO packages (name, version, fhir_version, manifest_hash, installed_at, resource_count, priority)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(name, version) DO NOTHING",
             )?;
 
             let mut resource_stmt = tx.prepare(
@@ -834,7 +758,7 @@ impl SqliteStorage {
             let now = Utc::now().to_rfc3339();
 
             for pkg in batch_data {
-                package_stmt.execute(rusqlite::params![
+                let changes = package_stmt.execute(rusqlite::params![
                     &pkg.name,
                     &pkg.version,
                     &pkg.fhir_version,
@@ -843,14 +767,11 @@ impl SqliteStorage {
                     pkg.resource_count,
                     0,  // default priority
                 ])?;
-                // `INSERT OR REPLACE` reissues the rowid when replacing
-                // an existing row, so re-query rather than trust
-                // `last_insert_rowid()` for the FK target.
-                let package_id: i64 = tx.query_row(
-                    "SELECT rowid FROM packages WHERE name = ?1 AND version = ?2",
-                    rusqlite::params![&pkg.name, &pkg.version],
-                    |row| row.get(0),
-                )?;
+                if changes == 0 {
+                    continue;
+                }
+                inserted += 1;
+                let package_id = tx.last_insert_rowid();
 
                 for r in pkg.resources {
                     let sd_impose_profiles_json = r.sd_impose_profiles
@@ -894,24 +815,9 @@ impl SqliteStorage {
             drop(resource_stmt);
             drop(package_stmt);
             tx.commit()?;
-            Ok(())
+            Ok(inserted)
         })
-        .await?;
-
-        let duration = start.elapsed();
-        info!(
-            "Batch indexing completed: {} packages in {:?}",
-            package_count, duration
-        );
-
-        #[cfg(feature = "metrics")]
-        {
-            metrics::histogram!("batch_indexing_latency_ms")
-                .record(duration.as_secs_f64() * 1000.0);
-            metrics::counter!("batch_indexed_packages").increment(package_count as u64);
-        }
-
-        Ok(())
+        .await
     }
 
     /// Standard SELECT clause for resource queries (new schema)
@@ -2477,7 +2383,7 @@ impl crate::traits::SearchStorage for SqliteStorage {
 #[async_trait::async_trait]
 impl crate::traits::PackageStore for SqliteStorage {
     async fn add_package(&self, package: &crate::package::ExtractedPackage) -> Result<()> {
-        SqliteStorage::add_package(self, package.clone()).await
+        self.index_packages(vec![package]).await.map(|_| ())
     }
 
     async fn remove_package(&self, name: &str, version: &str) -> Result<bool> {
@@ -2514,6 +2420,113 @@ mod tests {
 
     fn db_path(dir: &TempDir) -> PathBuf {
         dir.path().join("packages").join("storage.db")
+    }
+
+    fn empty_package(dir: &TempDir, name: &str) -> ExtractedPackage {
+        ExtractedPackage {
+            name: name.to_owned(),
+            version: "1.0.0".into(),
+            manifest: serde_json::from_value(serde_json::json!({
+                "name": name, "version": "1.0.0", "fhirVersions": ["4.0.1"]
+            }))
+            .unwrap(),
+            extraction_path: dir.path().to_path_buf(),
+            resources: Vec::new(),
+            raw_bytes: HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_batch_rolls_back_earlier_packages_on_an_indexing_failure() {
+        let dir = TempDir::new().unwrap();
+        let storage = crate::unified_storage::UnifiedStorage::new(config(&dir))
+            .await
+            .unwrap();
+        let sqlite = storage.sqlite_backend().unwrap();
+        sqlite
+            .with_connection(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER reject_test_package BEFORE INSERT ON packages
+             WHEN NEW.name = 'second.pkg'
+             BEGIN SELECT RAISE(ABORT, 'second package failed'); END;",
+                )
+            })
+            .await
+            .unwrap();
+        let result = storage
+            .add_packages_batch(vec![
+                empty_package(&dir, "first.pkg"),
+                empty_package(&dir, "second.pkg"),
+            ])
+            .await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("second package failed")
+        );
+        assert!(sqlite.list_packages().await.unwrap().is_empty());
+        assert!(
+            sqlite
+                .package_files("first.pkg", "1.0.0")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_batch_keeps_existing_install_metadata_and_the_first_copy_of_a_duplicate() {
+        let dir = TempDir::new().unwrap();
+        let storage = SqliteStorage::new(config(&dir)).await.unwrap();
+        let first = empty_package(&dir, "first.pkg");
+        storage.add_package(first.clone()).await.unwrap();
+        storage
+            .set_package_priority(&first.name, &first.version, 8)
+            .await
+            .unwrap();
+        storage
+            .record_install_provenance(
+                &first.name,
+                &first.version,
+                "https://registry.example",
+                "https://registry.example/p",
+                "sha512-AAAA",
+                None,
+                Some("4.0.1"),
+                &[],
+            )
+            .await
+            .unwrap();
+        let mut changed = first.clone();
+        changed.manifest.fhir_versions = Some(vec!["5.0.0".to_owned()]);
+        let second = empty_package(&dir, "second.pkg");
+        let mut duplicate = second.clone();
+        duplicate.manifest.fhir_versions = Some(vec!["5.0.0".to_owned()]);
+        storage
+            .add_packages_batch(vec![changed, second, duplicate])
+            .await
+            .unwrap();
+        let packages = storage.list_packages().await.unwrap();
+        assert_eq!(packages.len(), 2);
+        assert!(packages.iter().all(|p| p.fhir_version == "4.0.1"));
+        let prov = storage
+            .get_install_provenance(&first.name, &first.version)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(prov.integrity, "sha512-AAAA");
+        let priority: i32 = storage
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT priority FROM packages WHERE name='first.pkg'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(priority, 8);
     }
 
     async fn schema_version(storage: &SqliteStorage) -> String {

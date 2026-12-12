@@ -147,10 +147,14 @@ impl UnifiedStorage {
         Ok(())
     }
 
-    /// Add multiple packages to storage in a single batch operation.
+    /// The bundled SQLite backend commits the batch of package indexes
+    /// atomically. Custom backends use their individual package writes.
     pub async fn add_packages_batch(&self, packages: Vec<ExtractedPackage>) -> Result<()> {
+        #[cfg(feature = "sqlite")]
+        if let Some(sqlite) = self.sqlite_backend() {
+            return sqlite.add_packages_batch(packages).await;
+        }
         let package_count = packages.len();
-        // Add packages one by one using the trait method
         for package in &packages {
             self.package_store.add_package(package).await?;
         }

@@ -917,14 +917,15 @@ impl CanonicalResolver {
             )
             .await?;
 
-        // Build legacy ResourceMetadata from new ResourceIndex fields
+        // Status, publisher and date live in the JSON we already loaded.
+        let text = |key: &str| resource.content.get(key)?.as_str().map(str::to_owned);
         let metadata = ResourceMetadata {
             id: resource_index.id.clone().unwrap_or_default(),
             name: resource_index.name.clone(),
             version: resource_index.version.clone(),
-            status: None,    // Not stored in new schema - get from content if needed
-            date: None,      // Not stored in new schema
-            publisher: None, // Not stored in new schema
+            status: text("status"),
+            date: text("date"),
+            publisher: text("publisher"),
         };
 
         Ok(ResolvedResource {

@@ -79,6 +79,20 @@ async fn test_exact_canonical_resolution() {
     assert_eq!(resolved.resource.id, "test-patient");
     assert_eq!(resolved.package_info.name, "test.package");
     assert_eq!(resolved.package_info.version, "1.0.0");
+    assert_eq!(resolved.metadata.status.as_deref(), Some("active"));
+    assert_eq!(
+        resolved.metadata.publisher.as_deref(),
+        Some("Example Group")
+    );
+    assert_eq!(resolved.metadata.date.as_deref(), Some("2024-02-29"));
+
+    let codes = resolver
+        .resolve("http://example.com/ValueSet/test-codes")
+        .await
+        .unwrap();
+    assert_eq!(codes.metadata.status.as_deref(), Some("active"));
+    assert!(codes.metadata.publisher.is_none());
+    assert!(codes.metadata.date.is_none());
 
     // Check resolution path
     match resolved.resolution_path {
@@ -390,6 +404,8 @@ fn create_test_extracted_package(temp_dir: &TempDir) -> ExtractedPackage {
         "url": "http://example.com/StructureDefinition/test-patient",
         "name": "TestPatient",
         "status": "active",
+        "publisher": "Example Group",
+        "date": "2024-02-29",
         "kind": "resource",
         "abstract": false,
         "type": "Patient",

@@ -863,7 +863,7 @@ impl CanonicalResolver {
             let mut threshold = self.resolution_config.fuzzy_matching_threshold;
             let mut best = None;
             for (url, _) in candidates {
-                let similarity = self.calculate_similarity(canonical_url, &url);
+                let similarity = calculate_similarity(canonical_url, &url);
                 if similarity > threshold {
                     threshold = similarity;
                     best = Some(url);
@@ -884,8 +884,7 @@ impl CanonicalResolver {
             let mut best_match = None;
             let mut best_similarity = 0.0;
             for resource_index in cache_entries {
-                let similarity =
-                    self.calculate_similarity(canonical_url, &resource_index.canonical_url);
+                let similarity = calculate_similarity(canonical_url, &resource_index.canonical_url);
                 if similarity > self.resolution_config.fuzzy_matching_threshold
                     && similarity > best_similarity
                 {
@@ -899,52 +898,6 @@ impl CanonicalResolver {
                 Ok(None)
             }
         }
-    }
-
-    /// Calculate string similarity using Levenshtein distance
-    fn calculate_similarity(&self, s1: &str, s2: &str) -> f64 {
-        let len1 = s1.len();
-        let len2 = s2.len();
-
-        if len1 == 0 {
-            return if len2 == 0 { 1.0 } else { 0.0 };
-        }
-        if len2 == 0 {
-            return 0.0;
-        }
-
-        let max_len = len1.max(len2);
-        let distance = self.levenshtein_distance(s1, s2);
-
-        1.0 - (distance as f64 / max_len as f64)
-    }
-
-    /// Calculate Levenshtein distance between two strings
-    fn levenshtein_distance(&self, s1: &str, s2: &str) -> usize {
-        let chars1: Vec<char> = s1.chars().collect();
-        let chars2: Vec<char> = s2.chars().collect();
-        let len1 = chars1.len();
-        let len2 = chars2.len();
-
-        let mut matrix = vec![vec![0; len2 + 1]; len1 + 1];
-
-        for (i, item) in matrix.iter_mut().enumerate().take(len1 + 1) {
-            item[0] = i;
-        }
-        for (j, item) in matrix[0].iter_mut().enumerate().take(len2 + 1) {
-            *item = j;
-        }
-
-        for i in 1..=len1 {
-            for j in 1..=len2 {
-                let cost = if chars1[i - 1] == chars2[j - 1] { 0 } else { 1 };
-                matrix[i][j] = (matrix[i - 1][j] + 1)
-                    .min(matrix[i][j - 1] + 1)
-                    .min(matrix[i - 1][j - 1] + cost);
-            }
-        }
-
-        matrix[len1][len2]
     }
 
     /// Build a resolved resource from a resource index
@@ -981,6 +934,71 @@ impl CanonicalResolver {
             resolution_path,
             metadata,
         })
+    }
+}
+
+/// Normalized character edit distance. Canonicals typically share an origin
+/// and a long path prefix, which cannot affect the number of edits needed.
+fn calculate_similarity(a: &str, b: &str) -> f64 {
+    if a == b {
+        return 1.0;
+    }
+    let (a_len, b_len) = (a.chars().count(), b.chars().count());
+    let (short, long) = if a_len <= b_len { (a, b) } else { (b, a) };
+    let prefix = short
+        .chars()
+        .zip(long.chars())
+        .take_while(|(x, y)| x == y)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum::<usize>();
+    let (short, long) = (&short[prefix..], &long[prefix..]);
+    let suffix = short
+        .chars()
+        .rev()
+        .zip(long.chars().rev())
+        .take_while(|(x, y)| x == y)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum::<usize>();
+    let short: Vec<_> = short[..short.len() - suffix].chars().collect();
+    let long = &long[..long.len() - suffix];
+
+    // Reuse one edit-distance row, bounded by the shorter differing portion.
+    let mut row: Vec<_> = (0..=short.len()).collect();
+    for (i, ch) in long.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, &other) in short.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (above + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(ch != other));
+            diagonal = above;
+        }
+    }
+    1.0 - row[short.len()] as f64 / a_len.max(b_len) as f64
+}
+
+#[cfg(test)]
+mod similarity_tests {
+    use super::calculate_similarity;
+
+    #[test]
+    fn compare_by_character_and_normalize_by_the_full_input() {
+        for (a, b, expected) in [
+            ("", "", 1.0),
+            ("", "example", 0.0),
+            ("同1", "同2", 0.5),
+            ("患者", "病人", 0.0),
+            ("école", "éco🙂le", 5.0 / 6.0),
+            ("kitten", "sitting", 4.0 / 7.0),
+            ("urn:abc:x", "urn:abd:x", 8.0 / 9.0),
+        ] {
+            assert!(
+                (calculate_similarity(a, b) - expected).abs() < f64::EPSILON,
+                "{a} / {b}"
+            );
+            assert_eq!(calculate_similarity(a, b), calculate_similarity(b, a));
+        }
     }
 }
 

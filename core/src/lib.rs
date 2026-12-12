@@ -3256,22 +3256,21 @@ impl CanonicalManager {
         crate::config_validator::ConfigValidator::validate_config(&self.config)
     }
 
-    /// Get unified storage statistics
+    /// Count installed packages and indexed resources. The bundled backend
+    /// also reports database bytes and deduplicated payload sizes.
     pub async fn get_unified_storage_stats(&self) -> Result<UnifiedStorageStats> {
         self.storage.get_unified_stats().await
     }
 
-    /// Perform integrity check on unified storage system
+    /// Check the bundled database and read and hash its indexed file blobs.
+    /// Custom backends are limited to a package listing check.
     pub async fn integrity_check_unified(&self) -> Result<UnifiedIntegrityReport> {
         self.storage.integrity_check().await
     }
 
-    /// Compact unified storage system for optimal performance
+    /// Compact the bundled database. Custom backends handle this separately.
     pub async fn compact_storage(&self) -> Result<()> {
-        info!("Compacting unified storage system...");
-        self.storage.compact().await?;
-        info!("Storage compaction completed successfully");
-        Ok(())
+        self.storage.compact().await
     }
 
     /// Get a reference to the unified storage system

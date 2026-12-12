@@ -1664,6 +1664,21 @@ impl SqliteStorage {
         })
     }
 
+    /// Logical payload bytes indexed by the two content-addressable stores.
+    /// Both tables use a content hash as their primary key, so shared files
+    /// contribute once even when several packages reference them.
+    pub(crate) async fn indexed_payload_bytes(&self) -> Result<u64> {
+        self.with_connection(|conn| {
+            conn.query_row(
+                "SELECT COALESCE((SELECT SUM(size) FROM blobs), 0)
+                     + COALESCE((SELECT SUM(size) FROM tarballs), 0)",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .await
+    }
+
     pub async fn integrity_check(&self) -> Result<IntegrityReport> {
         let integrity = self
             .with_connection(move |conn| {

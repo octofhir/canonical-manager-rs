@@ -178,29 +178,87 @@ impl UnifiedStorage {
         self.package_store.find_resource(canonical_url).await
     }
 
-    /// Get storage statistics (returns default stats for non-SQLite backends)
+    /// Count installed packages and resources. The bundled SQLite backend
+    /// also reports the main database file and indexed payload sizes.
     pub async fn get_unified_stats(&self) -> Result<UnifiedStorageStats> {
+        #[cfg(feature = "sqlite")]
+        if let Some(sqlite) = &self.sqlite_backend {
+            let stats = sqlite.get_stats().await?;
+            let payload_bytes = sqlite.indexed_payload_bytes().await?;
+            return Ok(UnifiedStorageStats {
+                package_stats: StorageStats {
+                    package_count: stats.package_count,
+                    resource_count: stats.resource_count,
+                    storage_size_bytes: stats.storage_size_bytes,
+                },
+                total_size_bytes: stats.storage_size_bytes.saturating_add(payload_bytes),
+            });
+        }
+        // The portable PackageStore contract has no byte-size operation.
+        let packages = self.list_packages().await?;
         Ok(UnifiedStorageStats {
-            package_stats: StorageStats::default(),
+            package_stats: StorageStats {
+                package_count: packages.len(),
+                resource_count: packages.iter().map(|p| p.resource_count).sum(),
+                storage_size_bytes: 0,
+            },
             total_size_bytes: 0,
         })
     }
 
-    /// Perform integrity check (returns healthy for non-SQLite backends)
+    /// Check the SQLite database and the size and hash of every indexed
+    /// resource and manifest blob. This is a read-only scan. Custom storage
+    /// exposes only the package listing through the portable interface.
     pub async fn integrity_check(&self) -> Result<UnifiedIntegrityReport> {
+        #[cfg(feature = "sqlite")]
+        if let Some(sqlite) = &self.sqlite_backend {
+            use crate::sqlite_storage::BlobMismatchKind;
+            let report = sqlite.integrity_check().await?;
+            let mut errors = report.errors;
+            if report.is_valid {
+                for mismatch in sqlite.verify_blobs().await? {
+                    let detail = match mismatch.kind {
+                        BlobMismatchKind::Missing(reason) => format!("cannot read blob ({reason})"),
+                        BlobMismatchKind::SizeMismatch { want, got } => {
+                            format!("expected {want} bytes, found {got}")
+                        }
+                        BlobMismatchKind::HashMismatch { got } => {
+                            format!("hash mismatch, found {got}")
+                        }
+                    };
+                    errors.push(format!("Blob {}: {detail}", mismatch.hash));
+                }
+            }
+            return Ok(UnifiedIntegrityReport {
+                package_integrity: IntegrityReport {
+                    is_valid: report.is_valid && errors.is_empty(),
+                    errors,
+                    warnings: report.warnings,
+                },
+                recommendations: Vec::new(),
+            });
+        }
+        self.list_packages().await?;
         Ok(UnifiedIntegrityReport {
             package_integrity: IntegrityReport {
                 is_valid: true,
                 errors: vec![],
-                warnings: vec![],
+                warnings: vec![
+                    "Only the package listing was checked for this custom storage backend.".into(),
+                ],
             },
             recommendations: vec![],
         })
     }
 
-    /// Compact storage (no-op for non-SQLite backends)
+    /// Run SQLite compaction and refresh planner statistics. Custom storage
+    /// backends manage their own compaction.
     pub async fn compact(&self) -> Result<()> {
-        info!("Storage compaction requested");
+        #[cfg(feature = "sqlite")]
+        if let Some(sqlite) = &self.sqlite_backend {
+            return sqlite.compact().await;
+        }
+        info!("Custom storage manages its own compaction");
         Ok(())
     }
 }
@@ -230,7 +288,11 @@ impl crate::traits::PackageStore for UnifiedStorage {
 /// Storage statistics
 #[derive(Debug, Clone)]
 pub struct UnifiedStorageStats {
+    /// Package and resource counts and the SQLite database file size.
     pub package_stats: StorageStats,
+    /// Main SQLite file plus the recorded size of unique blobs and tarballs.
+    /// Excludes journals, extra copies and filesystem allocation overhead.
+    /// Custom backends without size reporting return zero.
     pub total_size_bytes: u64,
 }
 
@@ -248,5 +310,92 @@ impl UnifiedIntegrityReport {
 
     pub fn total_issues(&self) -> usize {
         self.package_integrity.errors.len() + self.package_integrity.warnings.len()
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::UnifiedStorage;
+    use crate::{CanonicalManager, FcmConfig};
+    use tempfile::TempDir;
+
+    async fn populated() -> (TempDir, CanonicalManager) {
+        let dir = TempDir::new().unwrap();
+        let manager = CanonicalManager::new(FcmConfig::test_config(dir.path()))
+            .await
+            .unwrap();
+        let source = dir.path().join("source");
+        tokio::fs::create_dir(&source).await.unwrap();
+        tokio::fs::write(
+            source.join("package.json"),
+            br#"{"name":"example.ig","version":"1.0.0","fhirVersions":["4.0.1"],"type":"fhir.ig"}"#,
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(source.join("ValueSet-one.json"), br#"{"resourceType":"ValueSet","id":"one","url":"http://example.org/ValueSet/one","status":"active"}"#).await.unwrap();
+        manager.load_from_directory(&source, None).await.unwrap();
+        (dir, manager)
+    }
+
+    #[tokio::test]
+    async fn unified_stats_and_compaction_reach_the_bundled_backend() {
+        let (dir, manager) = populated().await;
+        let stats = manager.get_unified_storage_stats().await.unwrap();
+        assert_eq!(stats.package_stats.package_count, 1);
+        assert_eq!(stats.package_stats.resource_count, 1);
+        assert!(stats.package_stats.storage_size_bytes > 0);
+        assert!(stats.total_size_bytes > stats.package_stats.storage_size_bytes);
+
+        manager.compact_storage().await.unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("packages/storage.db")).unwrap();
+        let analyzed: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_stat1 WHERE tbl = 'packages')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(analyzed, "compaction must run the backend's ANALYZE");
+        assert!(
+            manager
+                .resolve("http://example.org/ValueSet/one")
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn unified_integrity_detects_an_altered_resource_even_at_the_same_size() {
+        let (dir, manager) = populated().await;
+        let initial = manager.integrity_check_unified().await.unwrap();
+        assert!(initial.is_healthy());
+        assert_eq!(initial.total_issues(), 0);
+        let row = manager
+            .storage()
+            .find_resource("http://example.org/ValueSet/one")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(row.file_path.starts_with(dir.path()));
+        let mut bytes = tokio::fs::read(&row.file_path).await.unwrap();
+        bytes[0] ^= 1;
+        tokio::fs::write(&row.file_path, &bytes).await.unwrap();
+        let report = manager.integrity_check_unified().await.unwrap();
+        assert!(!report.is_healthy());
+        assert_eq!(report.total_issues(), 1);
+        assert!(report.package_integrity.errors[0].contains("hash"));
+        assert_eq!(tokio::fs::read(&row.file_path).await.unwrap(), bytes);
+    }
+    #[tokio::test]
+    async fn portable_stats_use_the_package_listing_and_disclose_limits() {
+        let (_dir, manager) = populated().await;
+        let backend = manager.storage().sqlite_backend().unwrap();
+        let custom = UnifiedStorage::new_with_custom_storage(backend.clone(), backend.clone());
+        let stats = custom.get_unified_stats().await.unwrap();
+        assert_eq!(stats.package_stats.package_count, 1);
+        assert_eq!(stats.package_stats.resource_count, 1);
+        assert_eq!(stats.total_size_bytes, 0);
+        let report = custom.integrity_check().await.unwrap();
+        assert_eq!(report.package_integrity.warnings.len(), 1);
     }
 }

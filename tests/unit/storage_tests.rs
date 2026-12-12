@@ -443,6 +443,44 @@ async fn add_package_routes_resources_through_file_cas() {
     assert!(idx.file_path.exists(), "blob path must exist on disk");
 }
 
+#[tokio::test]
+async fn mixed_package_preserves_captured_bytes_and_serializes_missing_files() {
+    let dir = setup_test_env();
+    let storage = SqliteStorage::new(StorageConfig {
+        cache_dir: dir.path().join("cache"),
+        packages_dir: dir.path().join("packages"),
+        max_cache_size: "100MB".to_string(),
+        connection_pool_size: 2,
+        fhir_cache_compat: false,
+    })
+    .await
+    .unwrap();
+    let mut package = create_test_extracted_package(&dir);
+    let mut captured = serde_json::to_vec(&package.resources[0].content).unwrap();
+    captured.extend_from_slice(b"  \n");
+    package
+        .raw_bytes
+        .insert(package.resources[0].file_path.clone(), captured.clone());
+    package.resources[1].file_path = dir.path().join("never-extracted.json");
+    storage.add_package(package).await.unwrap();
+
+    let indexed = storage
+        .find_resource("http://example.com/StructureDefinition/test-patient")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read(indexed.file_path).unwrap(), captured);
+    let fallback = storage
+        .find_resource("http://example.com/ValueSet/test-codes")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        storage.get_resource(&fallback).await.unwrap().content["id"],
+        "test-codes"
+    );
+}
+
 /// Re-installing the same package twice is idempotent: identical bytes
 /// dedupe to the same blob, package_files row count stays stable.
 #[tokio::test]

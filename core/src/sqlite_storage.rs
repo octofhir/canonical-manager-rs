@@ -502,100 +502,91 @@ impl SqliteStorage {
         // dedupes by content hash so concurrent writes of identical
         // bytes collapse to a single on-disk blob.
         use futures_util::stream::{self, StreamExt};
+        use std::borrow::Cow;
         let concurrency = std::thread::available_parallelism()
             .map(|n| n.get().min(16))
             .unwrap_or(4);
-        let file_cas = self.file_cas.clone();
-        let extraction_path = extraction_path.to_path_buf();
+        let file_cas = &self.file_cas;
 
-        // Pair each resource with its captured tar bytes (if any).
-        let work: Vec<(FhirResource, Option<Vec<u8>>)> = resources
-            .iter()
-            .map(|r| (r.clone(), raw.get(&r.file_path).cloned()))
-            .collect();
+        // Each future borrows its parsed resource and any captured tar bytes
+        // until the write completes. Only disk and serialization fallbacks
+        // need a buffer, bounded by the number of in-flight writes.
+        stream::iter(0..resources.len())
+            .map(|index| async move {
+                let resource = &resources[index];
+                let content_bytes: Cow<'_, [u8]> = match raw.get(&resource.file_path) {
+                    Some(bytes) => Cow::Borrowed(bytes),
+                    None => Cow::Owned(match tokio::fs::read(&resource.file_path).await {
+                        Ok(bytes) => bytes,
+                        Err(_) => serde_json::to_vec(&resource.content).map_err(|e| {
+                            FcmError::Storage(StorageError::IoError {
+                                message: format!("Failed to serialize resource: {e}"),
+                            })
+                        })?,
+                    }),
+                };
 
-        let rows: Vec<Result<ResourceRow>> = stream::iter(work)
-            .map(|(resource, captured)| {
-                let file_cas = file_cas.clone();
-                let extraction_path = extraction_path.clone();
-                async move {
-                    let content_bytes: Vec<u8> = match captured {
-                        Some(b) => b,
-                        None => match tokio::fs::read(&resource.file_path).await {
-                            Ok(b) => b,
-                            Err(_) => serde_json::to_vec(&resource.content).map_err(|e| {
-                                FcmError::Storage(StorageError::IoError {
-                                    message: format!("Failed to serialize resource: {e}"),
-                                })
-                            })?,
-                        },
-                    };
+                let content_hash = ContentHash::from_bytes(&content_bytes);
+                let blob_hash = file_cas.insert_bytes(&content_bytes).await?;
 
-                    let content_hash = ContentHash::from_bytes(&content_bytes);
-                    let blob_hash = file_cas.insert_bytes(&content_bytes).await?;
+                let content_path = file_cas.path_for(&blob_hash).to_string_lossy().into_owned();
 
-                    let content_path = file_cas.path_for(&blob_hash).to_string_lossy().into_owned();
+                let canonical_url = resource
+                    .url
+                    .clone()
+                    .unwrap_or_else(|| format!("{}/{}", resource.resource_type, resource.id));
 
-                    let canonical_url = resource
-                        .url
-                        .clone()
-                        .unwrap_or_else(|| format!("{}/{}", resource.resource_type, resource.id));
+                let name = resource
+                    .content
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
 
-                    let name = resource
-                        .content
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .map(String::from);
+                let sd_fields = extract_sd_fields(&resource.content);
 
-                    let sd_fields = extract_sd_fields(&resource.content);
+                let package_relpath = resource
+                    .file_path
+                    .strip_prefix(extraction_path)
+                    .ok()
+                    .and_then(|p| p.to_str())
+                    .map(String::from)
+                    .or_else(|| {
+                        resource
+                            .file_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(String::from)
+                    });
 
-                    let package_relpath = resource
-                        .file_path
-                        .strip_prefix(&extraction_path)
-                        .ok()
-                        .and_then(|p| p.to_str())
-                        .map(String::from)
-                        .or_else(|| {
-                            resource
-                                .file_path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .map(String::from)
-                        });
-
-                    Ok(ResourceRow {
-                        resource_type: resource.resource_type.clone(),
-                        id: Some(resource.id.clone()),
-                        url: Some(canonical_url),
-                        name: name.clone(),
-                        version: resource.version.clone(),
-                        sd_kind: sd_fields.sd_kind,
-                        sd_derivation: sd_fields.sd_derivation,
-                        sd_type: sd_fields.sd_type,
-                        sd_base_definition: sd_fields.sd_base_definition,
-                        sd_abstract: sd_fields.sd_abstract,
-                        sd_impose_profiles: sd_fields.sd_impose_profiles,
-                        sd_characteristics: sd_fields.sd_characteristics,
-                        sd_flavor: sd_fields.sd_flavor,
-                        content_hash: content_hash.to_hex(),
-                        content_path,
-                        id_lower: Some(resource.id.to_lowercase()),
-                        name_lower: name.map(|n| n.to_lowercase()),
-                        blob_hash: Some(blob_hash.as_hex().to_string()),
-                        package_relpath,
-                        blob_size: content_bytes.len() as u64,
-                    })
-                }
+                Ok(ResourceRow {
+                    resource_type: resource.resource_type.clone(),
+                    id: Some(resource.id.clone()),
+                    url: Some(canonical_url),
+                    name_lower: name.as_ref().map(|n| n.to_lowercase()),
+                    name,
+                    version: resource.version.clone(),
+                    sd_kind: sd_fields.sd_kind,
+                    sd_derivation: sd_fields.sd_derivation,
+                    sd_type: sd_fields.sd_type,
+                    sd_base_definition: sd_fields.sd_base_definition,
+                    sd_abstract: sd_fields.sd_abstract,
+                    sd_impose_profiles: sd_fields.sd_impose_profiles,
+                    sd_characteristics: sd_fields.sd_characteristics,
+                    sd_flavor: sd_fields.sd_flavor,
+                    content_hash: content_hash.to_hex(),
+                    content_path,
+                    id_lower: Some(resource.id.to_lowercase()),
+                    blob_hash: Some(blob_hash.as_hex().to_string()),
+                    package_relpath,
+                    blob_size: content_bytes.len() as u64,
+                })
             })
             .buffer_unordered(concurrency)
+            // Let in-flight CAS writes finish even if another write failed.
+            .collect::<Vec<Result<ResourceRow>>>()
+            .await
+            .into_iter()
             .collect()
-            .await;
-
-        let mut out: Vec<ResourceRow> = Vec::with_capacity(rows.len());
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
     }
 
     /// Set package priority (higher = more preferred for resolution)

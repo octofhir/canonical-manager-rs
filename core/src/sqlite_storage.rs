@@ -825,28 +825,15 @@ impl SqliteStorage {
         SELECT r.url, r.resource_type, r.package_name, r.package_version, r.content_path, r.fhir_version,
                r.id, r.name, r.version,
                r.sd_kind, r.sd_derivation, r.sd_type, r.sd_base_definition, r.sd_abstract,
-               r.sd_impose_profiles, r.sd_characteristics, r.sd_flavor
+               r.sd_impose_profiles, r.sd_characteristics, r.sd_flavor,
+               COALESCE(p.priority, 0) AS package_priority
         FROM resources r
         JOIN packages p ON r.package_name = p.name AND r.package_version = p.version
     "#;
 
     #[tracing::instrument(name = "sqlite.find_resource", skip(self), fields(key = %canonical_url))]
     pub async fn find_resource(&self, canonical_url: &str) -> Result<Option<ResourceIndex>> {
-        let url = canonical_url.to_string();
-        self.with_connection(move |conn| {
-            let query = format!("{} WHERE r.url = ?1 LIMIT 1", Self::RESOURCE_SELECT);
-            conn.query_row(&query, rusqlite::params![url], extract_resource_index)
-                .optional()
-        })
-        .await
-        .map_err(|err| match err {
-            FcmError::Storage(StorageError::DatabaseError { message }) => {
-                FcmError::Storage(StorageError::IoError {
-                    message: format!("Failed to query resource: {message}"),
-                })
-            }
-            other => other,
-        })
+        self.exact_resource(canonical_url, None).await
     }
 
     pub async fn find_resource_with_fhir_version(
@@ -854,19 +841,43 @@ impl SqliteStorage {
         canonical_url: &str,
         fhir_version: &str,
     ) -> Result<Option<ResourceIndex>> {
-        let url = canonical_url.to_string();
-        let version = fhir_version.to_string();
+        self.exact_resource(canonical_url, Some(fhir_version)).await
+    }
+
+    /// Choose among packages containing the same canonical, filtering on
+    /// the FHIR release before comparing priorities and business versions.
+    async fn exact_resource(
+        &self,
+        canonical_url: &str,
+        fhir_version: Option<&str>,
+    ) -> Result<Option<ResourceIndex>> {
+        let url = canonical_url.to_owned();
+        let version = fhir_version.map(str::to_owned);
         self.with_connection(move |conn| {
             let query = format!(
-                "{} WHERE r.url = ?1 AND r.fhir_version = ?2 LIMIT 1",
+                "{} WHERE r.url = ?1 AND (?2 IS NULL OR r.fhir_version = ?2)",
                 Self::RESOURCE_SELECT
             );
-            conn.query_row(
-                &query,
-                rusqlite::params![url, version],
-                extract_resource_index,
-            )
-            .optional()
+            let mut stmt = conn.prepare_cached(&query)?;
+            let mut rows = stmt.query(rusqlite::params![url, version])?;
+            let mut best: Option<ResourceIndex> = None;
+            let mut best_priority = i64::MIN;
+            while let Some(row) = rows.next()? {
+                let priority: i64 = row.get("package_priority")?;
+                if priority < best_priority {
+                    continue;
+                }
+                let candidate = extract_resource_index(row)?;
+                if priority > best_priority
+                    || best
+                        .as_ref()
+                        .is_none_or(|prev| candidate.compare_version(prev).is_gt())
+                {
+                    best = Some(candidate);
+                    best_priority = priority;
+                }
+            }
+            Ok(best)
         })
         .await
         .map_err(|err| match err {

@@ -766,3 +766,81 @@ async fn pinned_resolution_reads_the_matching_blob_inside_a_multi_version_packag
         assert_eq!(hit.resource.content["id"], hit.resource.id);
     }
 }
+
+#[tokio::test]
+async fn exact_lookup_prefers_the_latest_business_version_within_priority_and_release() {
+    let dir = setup_test_env();
+    let storage = Arc::new(
+        SqliteStorage::new(StorageConfig {
+            cache_dir: dir.path().join("cache"),
+            packages_dir: dir.path().join("packages"),
+            max_cache_size: "100MB".into(),
+            connection_pool_size: 2,
+            fhir_cache_compat: false,
+        })
+        .await
+        .unwrap(),
+    );
+    let url = "http://example.com/ValueSet/codes";
+    for (name, version, release) in [
+        ("old.pkg", "1.9.0", "4.0.1"),
+        ("future.pkg", "2.0.0", "5.0.0"),
+        ("new.pkg", "1.10.0", "4.0.1"),
+        ("rc.pkg", "1.10.0-rc.1", "4.0.1"),
+    ] {
+        let mut pkg = value_set_package(&dir, name, url, version);
+        pkg.manifest.fhir_versions = Some(vec![release.into()]);
+        storage.add_package(pkg).await.unwrap();
+    }
+    let resolver = CanonicalResolver::new(storage.clone()).await;
+    assert_eq!(
+        resolver.resolve(url).await.unwrap().package_info.name,
+        "future.pkg"
+    );
+    assert_eq!(
+        resolver
+            .resolve_with_fhir_version(url, "4.0.1")
+            .await
+            .unwrap()
+            .package_info
+            .name,
+        "new.pkg"
+    );
+    assert_eq!(
+        resolver
+            .resolve_with_fhir_version(url, "5.0.0")
+            .await
+            .unwrap()
+            .package_info
+            .name,
+        "future.pkg"
+    );
+    storage
+        .set_package_priority("old.pkg", "1.0.0", 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        resolver.resolve(url).await.unwrap().package_info.name,
+        "old.pkg"
+    );
+    assert_eq!(
+        resolver
+            .resolve_with_fhir_version(url, "4.0.1")
+            .await
+            .unwrap()
+            .package_info
+            .name,
+        "old.pkg"
+    );
+    assert_eq!(
+        resolver
+            .resolve_with_fhir_version(url, "5.0.0")
+            .await
+            .unwrap()
+            .package_info
+            .name,
+        "future.pkg"
+    );
+    let pinned = resolver.resolve(&format!("{url}|1.10.0")).await.unwrap();
+    assert_eq!(pinned.package_info.name, "new.pkg");
+}

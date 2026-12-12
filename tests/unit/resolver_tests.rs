@@ -676,3 +676,32 @@ async fn fhir_version_filter_respects_a_pinned_business_version_and_url_boundary
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn pinned_resolution_reads_the_matching_blob_inside_a_multi_version_package() {
+    let dir = setup_test_env();
+    let storage = SqliteStorage::new(StorageConfig {
+        cache_dir: dir.path().join("cache"),
+        packages_dir: dir.path().join("packages"),
+        max_cache_size: "100MB".to_string(),
+        connection_pool_size: 2,
+        fhir_cache_compat: false,
+    })
+    .await
+    .unwrap();
+    let canonical = "http://example.org/ValueSet/versions";
+    let mut package = value_set_package(&dir, "one.ig", canonical, "1.0.0");
+    let other = value_set_package(&dir, "two.ig", canonical, "2.0.0");
+    package.resources.extend(other.resources);
+    storage.add_package(package).await.unwrap();
+    let resolver = CanonicalResolver::new(Arc::new(storage)).await;
+    for version in ["1.0.0", "2.0.0"] {
+        let hit = resolver
+            .resolve(&format!("{canonical}|{version}"))
+            .await
+            .unwrap();
+        assert_eq!(hit.resource.version.as_deref(), Some(version));
+        assert_eq!(hit.resource.content["version"], version);
+        assert_eq!(hit.resource.content["id"], hit.resource.id);
+    }
+}

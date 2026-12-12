@@ -1054,14 +1054,26 @@ impl SqliteStorage {
         let package_version = resource_index.package_version.clone();
         let fhir_version = resource_index.fhir_version.clone();
 
+        // A package can contain multiple business versions of one canonical.
+        // Match the selected index row's content path as well, otherwise the
+        // returned JSON can belong to a different version than its metadata.
+        let selected_path = file_path.to_string_lossy().into_owned();
         // One DB hit pulls both addresses: `blob_hash` for the
         // file-level CAS, `content_path` as legacy fallback.
         let (blob_hex, content_path): (Option<String>, String) = tokio::time::timeout(
             std::time::Duration::from_secs(30),
             self.with_connection(move |conn| {
                 conn.query_row(
-                    "SELECT blob_hash, content_path FROM resources WHERE url = ?1 AND package_name = ?2 AND package_version = ?3 AND fhir_version = ?4",
-                    rusqlite::params![canonical_url, package_name, package_version, fhir_version],
+                    "SELECT blob_hash, content_path FROM resources
+                     WHERE url = ?1 AND package_name = ?2 AND package_version = ?3
+                       AND fhir_version = ?4 AND content_path = ?5",
+                    rusqlite::params![
+                        canonical_url,
+                        package_name,
+                        package_version,
+                        fhir_version,
+                        selected_path
+                    ],
                     |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
                 )
             }),

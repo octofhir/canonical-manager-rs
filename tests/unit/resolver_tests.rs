@@ -612,3 +612,67 @@ async fn test_pinned_version_is_honored() {
         Some("1.0.0")
     );
 }
+
+#[tokio::test]
+async fn fhir_version_filter_respects_a_pinned_business_version_and_url_boundary() {
+    let dir = setup_test_env();
+    let storage = SqliteStorage::new(StorageConfig {
+        cache_dir: dir.path().join("cache"),
+        packages_dir: dir.path().join("packages"),
+        max_cache_size: "100MB".to_string(),
+        connection_pool_size: 2,
+        fhir_cache_compat: false,
+    })
+    .await
+    .unwrap();
+    let url = "http://example.com/ValueSet/codes";
+    for (name, canonical, version, fhir) in [
+        ("first.ig", url, "1.0.0", "4.0.1"),
+        ("second.ig", url, "2.0.0", "4.0.1"),
+        ("third.ig", url, "3.0.0", "5.0.0"),
+        (
+            "sibling.ig",
+            "http://example.com/ValueSet/codes-extra",
+            "4.0.0",
+            "4.0.1",
+        ),
+    ] {
+        let mut package = value_set_package(&dir, name, canonical, version);
+        package.manifest.fhir_versions = Some(vec![fhir.into()]);
+        storage.add_package(package).await.unwrap();
+    }
+    let resolver = CanonicalResolver::new(Arc::new(storage)).await;
+    for (version, fhir, expected) in [
+        ("1.0.0", "4.0.1", "1.0.0"),
+        ("2", "4.0.1", "2.0.0"),
+        ("3.0.0", "5.0.0", "3.0.0"),
+    ] {
+        let result = resolver
+            .resolve_with_fhir_version(&format!("{url}|{version}"), fhir)
+            .await
+            .unwrap();
+        assert_eq!(result.resource.version.as_deref(), Some(expected));
+        assert_eq!(result.package_info.fhir_version, fhir);
+    }
+    for (version, fhir) in [
+        ("3.0.0", "4.0.1"),
+        ("4.0.0", "4.0.1"),
+        ("1.0.0", "5.0.0"),
+        ("99", "4.0.1"),
+    ] {
+        let canonical = format!("{url}|{version}");
+        assert!(
+            resolver
+                .resolve_with_fhir_version(&canonical, fhir)
+                .await
+                .is_err(),
+            "{canonical} under {fhir}"
+        );
+    }
+    assert!(
+        resolver
+            .resolve_with_fhir_version("http://example.com/ValueSet/code", "4.0.1")
+            .await
+            .is_err()
+    );
+}

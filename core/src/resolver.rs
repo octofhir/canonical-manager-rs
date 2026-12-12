@@ -311,7 +311,10 @@ impl CanonicalResolver {
         // nothing: never to another version of the same URL, nor through the
         // fuzzy or fallback steps below.
         if let Some(ver) = parsed.version.clone() {
-            if let Some(resource_index) = self.resolve_with_version_candidates(&base, &ver).await? {
+            if let Some(resource_index) = self
+                .resolve_with_version_candidates(&base, &ver, None)
+                .await?
+            {
                 debug!("Resolved via version-specific selection");
                 return self
                     .build_resolved_resource(&base, resource_index, ResolutionPath::ExactMatch)
@@ -395,6 +398,7 @@ impl CanonicalResolver {
         &self,
         base_canonical: &str,
         desired: &PackageVersion,
+        fhir_version: Option<&str>,
     ) -> Result<Option<crate::domain::ResourceIndex>> {
         // Candidates: the URL itself, or the URL with a version path segment
         // (`…/Foo/1.0.0`); never a sibling that merely shares the prefix
@@ -406,7 +410,8 @@ impl CanonicalResolver {
             .await?
             .into_iter()
             .filter(|ri| {
-                ri.canonical_url == base_canonical || ri.canonical_url.starts_with(&nested)
+                fhir_version.is_none_or(|version| ri.fhir_version == version)
+                    && (ri.canonical_url == base_canonical || ri.canonical_url.starts_with(&nested))
             })
             .collect();
         if candidates.is_empty() {
@@ -426,17 +431,16 @@ impl CanonicalResolver {
         // A partial version (`1.2`) matches its most recent completion
         // (`1.2.0`, `1.2.3`), as FHIR canonical references allow.
         let prefix = format!("{}.", desired.original);
-        let mut partial: Vec<_> = candidates
+        let partial = candidates
             .iter()
             .filter(|ri| {
                 ri.version
                     .as_deref()
                     .is_some_and(|v| v.starts_with(&prefix))
             })
-            .collect();
-        partial.sort_by(|a, b| compare_versions(a.version.as_deref(), b.version.as_deref()));
-        if let Some(latest) = partial.last() {
-            return Ok(Some((*latest).clone()));
+            .max_by(|a, b| compare_versions(a.version.as_deref(), b.version.as_deref()));
+        if let Some(latest) = partial {
+            return Ok(Some(latest.clone()));
         }
 
         // If compatibility policy is enabled, select highest compatible version (same major via caret)
@@ -573,45 +577,52 @@ impl CanonicalResolver {
             canonical_url, fhir_version
         );
 
-        // Try direct match with FHIR version filter
-        if let Some(resource_index) = self
-            .storage
-            .find_resource_with_fhir_version(canonical_url, fhir_version)
-            .await?
-        {
-            debug!("Found exact match for FHIR version {}", fhir_version);
+        // A resource version and a FHIR release are independent constraints.
+        // Apply the release filter before selecting an exact or partial pin.
+        let parsed = CanonicalWithVersion::parse(canonical_url);
+        let base = &parsed.canonical;
+        if let Some(version) = &parsed.version {
+            let resource_index = self
+                .resolve_with_version_candidates(base, version, Some(fhir_version))
+                .await?
+                .ok_or_else(|| ResolutionError::CanonicalUrlNotFound {
+                    url: format!("{canonical_url} (FHIR version: {fhir_version})"),
+                })?;
             return self
                 .build_resolved_resource(canonical_url, resource_index, ResolutionPath::ExactMatch)
                 .await;
         }
 
-        // Try version fallback within the same FHIR version
-        let parsed = CanonicalWithVersion::parse(canonical_url);
-        let base_url = parsed.canonical.clone();
-        let resources_by_base = self.storage.find_by_base_url(&base_url).await?;
+        if let Some(resource_index) = self
+            .storage
+            .find_resource_with_fhir_version(base, fhir_version)
+            .await?
+        {
+            return self
+                .build_resolved_resource(canonical_url, resource_index, ResolutionPath::ExactMatch)
+                .await;
+        }
 
-        // Filter by FHIR version and sort by package version
-        let mut matching_resources: Vec<_> = resources_by_base
+        let nested = format!("{}/", base.trim_end_matches('/'));
+        let best = self
+            .storage
+            .find_by_base_url(base)
+            .await?
             .into_iter()
-            .filter(|idx| idx.fhir_version == fhir_version)
-            .collect();
-
-        // Sort by package version (descending) to get the latest
-        matching_resources.sort_by(|a, b| b.package_version.cmp(&a.package_version));
-        let count = matching_resources.len();
-        if let Some(best) = matching_resources.into_iter().next() {
-            let resolved_canonical = best.canonical_url.clone();
-            debug!(
-                "Found {} resources with FHIR version {}, using latest",
-                count, fhir_version
-            );
+            .filter(|idx| {
+                idx.fhir_version == fhir_version
+                    && (idx.canonical_url == *base || idx.canonical_url.starts_with(&nested))
+            })
+            .max_by(|a, b| compare_versions(Some(&a.package_version), Some(&b.package_version)));
+        if let Some(best) = best {
+            let resolved = best.canonical_url.clone();
             return self
                 .build_resolved_resource(
                     canonical_url,
                     best,
                     ResolutionPath::VersionFallback {
                         requested: canonical_url.to_string(),
-                        resolved: resolved_canonical,
+                        resolved,
                     },
                 )
                 .await;

@@ -168,6 +168,62 @@ pub struct ResourceIndex {
     pub sd_flavor: Option<String>,
 }
 
+/// Match a single numeric or semantic version segment at the end of a path.
+pub(crate) fn looks_like_version(segment: &str) -> bool {
+    let value = segment.strip_prefix('v').unwrap_or(segment);
+    if value.is_empty() {
+        return false;
+    }
+    if value.contains(['-', '+']) {
+        return semver::Version::parse(value).is_ok();
+    }
+    (segment.starts_with('v') || value.contains('.'))
+        && value
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+impl ResourceIndex {
+    /// A canonical itself or its directly versioned path. A raw prefix query
+    /// also returns siblings, nested resources and case-insensitive matches.
+    pub(crate) fn matches_base(&self, base: &str) -> bool {
+        self.canonical_url == base
+            || self
+                .canonical_url
+                .strip_prefix(base.trim_end_matches('/'))
+                .and_then(|tail| tail.strip_prefix('/'))
+                .is_some_and(looks_like_version)
+    }
+
+    /// Prefer the business version, then the package version for equal resources.
+    pub(crate) fn compare_version(&self, other: &Self) -> std::cmp::Ordering {
+        compare_versions(self.version.as_deref(), other.version.as_deref())
+            .then_with(|| {
+                compare_versions(Some(&self.package_version), Some(&other.package_version))
+            })
+            .then_with(|| self.canonical_url.cmp(&other.canonical_url))
+            .then_with(|| self.package_name.cmp(&other.package_name))
+    }
+}
+
+/// Order two versions: as semver when both parse, else segment by segment
+/// (numbers numerically).
+fn compare_versions(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
+    let (a, b) = (a.unwrap_or(""), b.unwrap_or(""));
+    if let (Ok(va), Ok(vb)) = (
+        semver::Version::parse(a.trim_start_matches('v')),
+        semver::Version::parse(b.trim_start_matches('v')),
+    ) {
+        return va.cmp(&vb);
+    }
+    let segments = |v: &str| -> Vec<(u64, String)> {
+        v.split(['.', '-'])
+            .map(|part| (part.parse::<u64>().unwrap_or(0), part.to_owned()))
+            .collect()
+    };
+    segments(a).cmp(&segments(b))
+}
+
 /// Legacy metadata struct for backward compatibility during migration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceMetadata {

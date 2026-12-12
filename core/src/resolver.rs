@@ -1,6 +1,9 @@
 //! Canonical URL resolution
 
-use crate::domain::{CanonicalWithVersion, PackageInfo, PackageVersion, ResourceMetadata};
+use crate::domain::{
+    CanonicalWithVersion, PackageInfo, PackageVersion, ResourceIndex, ResourceMetadata,
+    looks_like_version,
+};
 use crate::error::{ResolutionError, Result};
 use crate::package::FhirResource;
 use crate::traits::SearchStorage;
@@ -358,7 +361,30 @@ impl CanonicalResolver {
                 .await;
         }
 
-        // Step 3: Try fuzzy matching first if enabled
+        // A version in an earlier path component (such as /v2/ValueSet)
+        // belongs to the resource identity. Only strip a final version.
+        if !matches!(
+            self.resolution_config.version_preference,
+            VersionPreference::Exact
+        ) && let Some(base_url) = fallback_base(&base)
+            && let Some(resource_index) = self.storage.find_latest_by_base_url(base_url).await?
+            && resource_index.canonical_url != base
+            && resource_index.matches_base(base_url)
+        {
+            let resolved = resource_index.canonical_url.clone();
+            return self
+                .build_resolved_resource(
+                    &base,
+                    resource_index,
+                    ResolutionPath::VersionFallback {
+                        requested: base.clone(),
+                        resolved,
+                    },
+                )
+                .await;
+        }
+
+        // Try fuzzy matching last if enabled
         if self.resolution_config.enable_fuzzy_matching
             && let Some((resource_index, similarity)) = self.fuzzy_match(&base).await?
         {
@@ -370,41 +396,6 @@ impl CanonicalResolver {
                     ResolutionPath::FuzzyMatch { similarity },
                 )
                 .await;
-        }
-
-        // Step 4: Try version fallback only when the last path segment looks like a version
-        if let Ok(parsed_url) = Url::parse(&base) {
-            let base_url = self.extract_base_url(&parsed_url)?;
-            let last_seg = parsed_url
-                .path()
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or("");
-            let looks_like_ver = self.looks_like_version(last_seg);
-
-            if looks_like_ver {
-                // Try to find latest version for the base URL via storage pre-index
-                if let Some(resource_index) =
-                    self.storage.find_latest_by_base_url(&base_url).await?
-                {
-                    // Only use version fallback if we found a different URL
-                    if resource_index.canonical_url != base {
-                        debug!("Found version fallback match");
-                        let resolved_url = resource_index.canonical_url.clone();
-                        return self
-                            .build_resolved_resource(
-                                &base,
-                                resource_index,
-                                ResolutionPath::VersionFallback {
-                                    requested: base.to_string(),
-                                    resolved: resolved_url,
-                                },
-                            )
-                            .await;
-                    }
-                }
-            }
         }
 
         let result = Err(ResolutionError::CanonicalUrlNotFound { url: base }.into());
@@ -427,7 +418,6 @@ impl CanonicalResolver {
         // Candidates: the URL itself, or the URL with a version path segment
         // (`…/Foo/1.0.0`); never a sibling that merely shares the prefix
         // (`…/Foo-bar`).
-        let nested = format!("{}/", base_canonical.trim_end_matches('/'));
         let mut candidates: Vec<_> = self
             .storage
             .find_by_base_url(base_canonical)
@@ -435,7 +425,7 @@ impl CanonicalResolver {
             .into_iter()
             .filter(|ri| {
                 fhir_version.is_none_or(|version| ri.fhir_version == version)
-                    && (ri.canonical_url == base_canonical || ri.canonical_url.starts_with(&nested))
+                    && ri.matches_base(base_canonical)
             })
             .collect();
         if candidates.is_empty() {
@@ -452,6 +442,13 @@ impl CanonicalResolver {
             return Ok(Some(exact.clone()));
         }
 
+        if matches!(
+            self.resolution_config.version_preference,
+            VersionPreference::Exact
+        ) {
+            return Ok(None);
+        }
+
         // A partial version (`1.2`) matches its most recent completion
         // (`1.2.0`, `1.2.3`), as FHIR canonical references allow.
         let prefix = format!("{}.", desired.original);
@@ -462,7 +459,7 @@ impl CanonicalResolver {
                     .as_deref()
                     .is_some_and(|v| v.starts_with(&prefix))
             })
-            .max_by(|a, b| compare_versions(a.version.as_deref(), b.version.as_deref()));
+            .max_by(|a, b| a.compare_version(b));
         if let Some(latest) = partial {
             return Ok(Some(latest.clone()));
         }
@@ -537,14 +534,20 @@ impl CanonicalResolver {
         );
 
         // First try with version-specific URL if not already included
-        let versioned_url = if canonical_url.contains(&format!("/{version}")) {
-            canonical_url.to_string()
-        } else {
-            format!("{}/{}", canonical_url.trim_end_matches('/'), version)
-        };
+        let versioned_url =
+            if canonical_url.trim_end_matches('/').rsplit('/').next() == Some(version) {
+                canonical_url.to_string()
+            } else {
+                format!("{}/{}", canonical_url.trim_end_matches('/'), version)
+            };
 
         // Try exact match with versioned URL
-        if let Some(resource_index) = self.storage.find_resource(&versioned_url).await? {
+        if let Some(resource_index) = self.storage.find_resource(&versioned_url).await?
+            && resource_index
+                .version
+                .as_deref()
+                .is_none_or(|v| v == version)
+        {
             debug!("Found exact version match");
             return self
                 .build_resolved_resource(canonical_url, resource_index, ResolutionPath::ExactMatch)
@@ -552,12 +555,9 @@ impl CanonicalResolver {
         }
 
         // Try to find resource with specific version
-        let nested = format!("{}/", canonical_url.trim_end_matches('/'));
         let resources_by_type = self.get_resources_by_base_url(canonical_url).await?;
         for resource_index in resources_by_type {
-            let same_resource = resource_index.canonical_url == canonical_url
-                || resource_index.canonical_url.starts_with(&nested);
-            if same_resource
+            if resource_index.matches_base(canonical_url)
                 && let Some(resource_version) = &resource_index.version
                 && resource_version == version
             {
@@ -627,17 +627,21 @@ impl CanonicalResolver {
                 .await;
         }
 
-        let nested = format!("{}/", base.trim_end_matches('/'));
-        let best = self
-            .storage
-            .find_by_base_url(base)
-            .await?
-            .into_iter()
-            .filter(|idx| {
-                idx.fhir_version == fhir_version
-                    && (idx.canonical_url == *base || idx.canonical_url.starts_with(&nested))
-            })
-            .max_by(|a, b| compare_versions(Some(&a.package_version), Some(&b.package_version)));
+        let best = if matches!(
+            self.resolution_config.version_preference,
+            VersionPreference::Exact
+        ) {
+            None
+        } else if let Some(fallback) = fallback_base(base) {
+            self.storage
+                .find_by_base_url(fallback)
+                .await?
+                .into_iter()
+                .filter(|idx| idx.fhir_version == fhir_version && idx.matches_base(fallback))
+                .max_by(ResourceIndex::compare_version)
+        } else {
+            None
+        };
         if let Some(best) = best {
             let resolved = best.canonical_url.clone();
             return self
@@ -794,44 +798,6 @@ impl CanonicalResolver {
             .filter(|url| !url.contains("#")) // Filter out composite keys
             .collect()
     }
-    /// Extract base URL by removing version components
-    fn extract_base_url(&self, parsed_url: &Url) -> Result<String> {
-        let path = parsed_url.path();
-        let segments: Vec<&str> = path.split('/').collect();
-
-        // Look for version patterns like /1.0.0, /v1.0.0, etc.
-        let mut base_segments = Vec::new();
-        for segment in &segments {
-            if segment.is_empty() {
-                continue;
-            }
-
-            // Check if this looks like a version (starts with v or is numeric)
-            if self.looks_like_version(segment) {
-                break;
-            }
-            base_segments.push(*segment);
-        }
-
-        let mut base_url = parsed_url.clone();
-        base_url.set_path(&format!("/{}", base_segments.join("/")));
-        Ok(base_url.to_string())
-    }
-
-    /// Check if a string looks like a version identifier
-    fn looks_like_version(&self, segment: &str) -> bool {
-        // Version patterns: 1.0.0, v1.0.0, 1.0, v1.0, etc.
-        if let Some(stripped) = segment.strip_prefix('v') {
-            return stripped.chars().next().is_some_and(|c| c.is_ascii_digit());
-        }
-
-        // Check if starts with digit and contains dots
-        segment.chars().next().is_some_and(|c| c.is_ascii_digit()) && segment.contains('.')
-    }
-
-    // Find the latest version of a resource by base URL
-    // Helper methods for legacy fallback have been removed in favor of storage pre-index lookups
-
     /// Get all resources that match a base URL pattern
     async fn get_resources_by_base_url(
         &self,
@@ -938,6 +904,22 @@ impl CanonicalResolver {
     }
 }
 
+/// Only hierarchical URLs without a query or fragment have a version path.
+fn fallback_base(canonical: &str) -> Option<&str> {
+    let url = Url::parse(canonical).ok()?;
+    if url.cannot_be_a_base() || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let (prefix, suffix) = canonical.rsplit_once('/')?;
+    if suffix.is_empty() {
+        return None;
+    }
+    if looks_like_version(suffix) {
+        return (url.path().matches('/').count() > 1).then_some(prefix);
+    }
+    Some(canonical)
+}
+
 /// Normalized character edit distance. Canonicals typically share an origin
 /// and a long path prefix, which cannot affect the number of edits needed.
 fn calculate_similarity(a: &str, b: &str) -> f64 {
@@ -977,24 +959,6 @@ fn calculate_similarity(a: &str, b: &str) -> f64 {
         }
     }
     1.0 - row[short.len()] as f64 / a_len.max(b_len) as f64
-}
-
-/// Order two versions: as semver when both parse, else segment by segment
-/// (numbers numerically).
-fn compare_versions(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
-    let (a, b) = (a.unwrap_or(""), b.unwrap_or(""));
-    if let (Ok(va), Ok(vb)) = (
-        semver::Version::parse(a.trim_start_matches('v')),
-        semver::Version::parse(b.trim_start_matches('v')),
-    ) {
-        return va.cmp(&vb);
-    }
-    let segments = |v: &str| -> Vec<(u64, String)> {
-        v.split(['.', '-'])
-            .map(|part| (part.parse::<u64>().unwrap_or(0), part.to_owned()))
-            .collect()
-    };
-    segments(a).cmp(&segments(b))
 }
 
 #[cfg(all(test, feature = "sqlite"))]
@@ -1038,32 +1002,28 @@ mod tests {
         let result = resolver.resolve("http://example.com/missing").await;
         assert!(result.is_err());
     }
-
-    #[tokio::test]
-    async fn test_version_detection() {
-        let temp_dir = TempDir::new().unwrap();
-        let config = StorageConfig {
-            cache_dir: temp_dir.path().join("cache"),
-            packages_dir: temp_dir.path().join("packages"),
-            max_cache_size: "100MB".to_owned(),
-            connection_pool_size: 8,
-            fhir_cache_compat: false,
-        };
-
-        let storage = Arc::new(SqliteStorage::new(config).await.unwrap());
-        let resolver = CanonicalResolver::new(storage).await;
-
-        assert!(resolver.looks_like_version("1.0.0"));
-        assert!(resolver.looks_like_version("v1.0.0"));
-        assert!(resolver.looks_like_version("2.1"));
-        assert!(!resolver.looks_like_version("patient"));
-        assert!(!resolver.looks_like_version("v"));
-    }
 }
 
 #[cfg(test)]
 mod similarity_tests {
-    use super::calculate_similarity;
+    use super::{calculate_similarity, fallback_base};
+    use crate::domain::looks_like_version;
+
+    #[test]
+    fn detect_only_a_final_version_path() {
+        for version in ["1.0.0", "v1.0.0", "2.1", "v2", "1.2.3-rc.1"] {
+            assert!(looks_like_version(version), "{version}");
+        }
+        for name in ["patient", "v", "v1child", "1.2/child", "1..0"] {
+            assert!(!looks_like_version(name), "{name}");
+        }
+        assert_eq!(
+            fallback_base("http://host/v2/a%20b/v1.0"),
+            Some("http://host/v2/a%20b")
+        );
+        assert!(fallback_base("http://host/v2/a?rev=1.0").is_none());
+        assert!(fallback_base("urn:example:1.0").is_none());
+    }
 
     #[test]
     fn compare_by_character_and_normalize_by_the_full_input() {

@@ -144,27 +144,17 @@ async fn test_version_fallback_resolution() {
     let storage = Arc::new(storage);
     let resolver = CanonicalResolver::new(storage).await;
 
-    // Try to resolve base URL (without version)
-    let result = resolver
-        .resolve("http://example.com/StructureDefinition/test-patient")
-        .await;
-
-    // The implementation should find the versioned resource as fallback
-    if let Ok(resolved) = result {
-        match resolved.resolution_path {
-            ResolutionPath::VersionFallback {
-                requested,
-                resolved: resolved_url,
-            } => {
-                assert_eq!(
-                    requested,
-                    "http://example.com/StructureDefinition/test-patient"
-                );
-                assert!(resolved_url.contains("1.0.0"));
-            }
-            _ => panic!("Expected version fallback resolution path"),
-        }
-    }
+    let base = "http://example.com/StructureDefinition/test-patient";
+    let resolved = resolver.resolve(base).await.unwrap();
+    let ResolutionPath::VersionFallback {
+        requested,
+        resolved: selected,
+    } = resolved.resolution_path
+    else {
+        panic!("Expected version fallback resolution path");
+    };
+    assert_eq!(requested, base);
+    assert_eq!(selected, format!("{base}/1.0.0"));
 }
 
 /// Test resolution with specific version
@@ -181,9 +171,6 @@ async fn test_resolution_with_specific_version() {
 
     let storage = SqliteStorage::new(config).await.unwrap();
 
-    // NOTE: Current SQLite implementation has UNIQUE constraint on canonical_url
-    // so we can only store one version of each resource at a time.
-    // This test verifies basic version resolution with a single version.
     let package_v1 = create_test_extracted_package(&temp_dir);
 
     storage.add_package(package_v1).await.unwrap();
@@ -199,11 +186,9 @@ async fn test_resolution_with_specific_version() {
         )
         .await;
 
-    if let Ok(resolved) = result {
-        assert_eq!(resolved.resource.id, "test-patient");
-        // Verify we got the correct version
-        assert_eq!(resolved.resource.version.as_deref(), Some("1.0.0"));
-    }
+    let resolved = result.unwrap();
+    assert_eq!(resolved.resource.id, "test-patient");
+    assert_eq!(resolved.resource.version.as_deref(), Some("1.0.0"));
 }
 
 /// Test batch resolution
@@ -331,44 +316,104 @@ async fn test_fuzzy_matching_disabled() {
     assert!(result.is_err());
 }
 
-/// Test version detection through public API resolution
 #[tokio::test]
-async fn test_version_detection_through_resolution() {
-    let temp_dir = setup_test_env();
-    let config = StorageConfig {
-        cache_dir: temp_dir.path().join("cache"),
-        packages_dir: temp_dir.path().join("packages"),
-        max_cache_size: "100MB".to_string(),
-        connection_pool_size: 8,
-        fhir_cache_compat: false,
-    };
-
-    let storage = SqliteStorage::new(config).await.unwrap();
-
-    // Add a versioned package
-    let versioned_package = create_versioned_extracted_package(&temp_dir);
-    storage.add_package(versioned_package).await.unwrap();
-
-    let storage = Arc::new(storage);
-    let resolver = CanonicalResolver::new(storage).await;
-
-    // Test that version detection works by trying to resolve base URL
-    let result = resolver
-        .resolve("http://example.com/StructureDefinition/test-patient")
-        .await;
-
-    // This tests the version detection logic indirectly
-    // If version detection works, it should find the versioned resource
-    assert!(result.is_ok() || result.is_err()); // Just test that the method executes
+async fn version_fallback_stays_with_the_requested_resource_and_orders_numerically() {
+    let dir = setup_test_env();
+    let storage = Arc::new(
+        SqliteStorage::new(StorageConfig {
+            cache_dir: dir.path().join("cache"),
+            packages_dir: dir.path().join("packages"),
+            max_cache_size: "100MB".to_string(),
+            connection_pool_size: 2,
+            fhir_cache_compat: false,
+        })
+        .await
+        .unwrap(),
+    );
+    let base = "http://example.com/v2/ValueSet/codes";
+    for (name, url, version) in [
+        (
+            "other",
+            "http://example.com/v1/ValueSet/codes/9.0.0",
+            "9.0.0",
+        ),
+        (
+            "sibling",
+            "http://example.com/v2/ValueSet/codes-long",
+            "9.1.0",
+        ),
+        (
+            "child",
+            "http://example.com/v2/ValueSet/codes/children",
+            "9.2.0",
+        ),
+        (
+            "nested",
+            "http://example.com/v2/ValueSet/codes/3.1.0/child",
+            "9.3.0",
+        ),
+        ("old", "http://example.com/v2/ValueSet/codes/1.9.0", "1.9.0"),
+        (
+            "new",
+            "http://example.com/v2/ValueSet/codes/v1.10.0",
+            "1.10.0",
+        ),
+    ] {
+        storage
+            .add_package(value_set_package(&dir, name, url, version))
+            .await
+            .unwrap();
+    }
+    let resolver = CanonicalResolver::new(storage.clone()).await;
+    assert_eq!(
+        storage
+            .find_latest_by_base_url(base)
+            .await
+            .unwrap()
+            .unwrap()
+            .package_name,
+        "new"
+    );
+    let fallback = resolver.resolve(&format!("{base}/1.2.0")).await.unwrap();
+    assert_eq!(fallback.package_info.name, "new");
+    assert_eq!(
+        resolver
+            .resolve_with_fhir_version(base, "4.0.1")
+            .await
+            .unwrap()
+            .package_info
+            .name,
+        "new"
+    );
+    assert!(
+        resolver
+            .resolve("http://example.com/v2/ValueSet/absent/1.0.0")
+            .await
+            .is_err()
+    );
+    for version in ["9.1.0", "9.2.0", "9.3.0"] {
+        let pin = format!("{base}|{version}");
+        assert!(resolver.resolve(&pin).await.is_err());
+        assert!(
+            resolver
+                .resolve_with_fhir_version(&pin, "4.0.1")
+                .await
+                .is_err()
+        );
+        assert!(resolver.resolve_with_version(base, version).await.is_err());
+    }
+    let strict = CanonicalResolver::with_config(
+        storage,
+        ResolutionConfig {
+            version_preference: VersionPreference::Exact,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(strict.resolve(&format!("{base}/1.2.0")).await.is_err());
+    assert!(strict.resolve(&format!("{base}|1.10")).await.is_err());
+    assert!(strict.resolve(&format!("{base}|1.10.0")).await.is_ok());
 }
-
-// Test Levenshtein distance calculation is tested indirectly through fuzzy matching
-
-// Test similarity calculation is tested indirectly through fuzzy matching
-
-// Test version comparison is tested indirectly through version resolution
-
-// Test URL base extraction is tested indirectly through version fallback resolution
 
 /// Test listing canonical URLs
 #[tokio::test]

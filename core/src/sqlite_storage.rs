@@ -1039,8 +1039,35 @@ impl SqliteStorage {
     }
 
     pub async fn find_latest_by_base_url(&self, base_url: &str) -> Result<Option<ResourceIndex>> {
-        let resources = self.find_by_base_url(base_url).await?;
-        Ok(resources.into_iter().next())
+        let base = base_url.to_owned();
+        // A binary range ending at '0' covers exactly the '/' prefix in
+        // the URL index. Avoid scanning every canonical on an exact miss.
+        let stem = base_url.trim_end_matches('/');
+        let lower = format!("{stem}/");
+        let upper = format!("{stem}0");
+        self.with_connection(move |conn| {
+            let query = format!(
+                "{} WHERE r.url = ?1 OR (r.url >= ?2 AND r.url < ?3)",
+                Self::RESOURCE_SELECT
+            );
+            let mut stmt = conn.prepare(&query)?;
+            let mut best: Option<ResourceIndex> = None;
+            for row in stmt.query_map(
+                rusqlite::params![base, lower, upper],
+                extract_resource_index,
+            )? {
+                let item = row?;
+                if item.matches_base(&base)
+                    && best
+                        .as_ref()
+                        .is_none_or(|prev| item.compare_version(prev).is_gt())
+                {
+                    best = Some(item);
+                }
+            }
+            Ok(best)
+        })
+        .await
     }
 
     #[tracing::instrument(name = "sqlite.get_resource", skip(self, resource_index), fields(canonical = %resource_index.canonical_url))]

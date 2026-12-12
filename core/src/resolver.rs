@@ -83,6 +83,8 @@ struct ResolverCache {
 #[derive(Debug, Clone)]
 #[allow(missing_docs)]
 pub struct ResolutionConfig {
+    /// Preferred package names in descending order. Explicit release and
+    /// version constraints take precedence. Ties use the newest version.
     pub package_priorities: Vec<String>,
     pub version_preference: VersionPreference,
     pub fuzzy_matching_threshold: f64,
@@ -354,7 +356,7 @@ impl CanonicalResolver {
         }
 
         // Step 1: Try exact match
-        if let Some(resource_index) = self.storage.find_resource(&base).await? {
+        if let Some(resource_index) = self.exact_candidate(&base, None).await? {
             debug!("Found exact match for canonical URL");
             return self
                 .build_resolved_resource(&base, resource_index, ResolutionPath::ExactMatch)
@@ -367,7 +369,7 @@ impl CanonicalResolver {
             self.resolution_config.version_preference,
             VersionPreference::Exact
         ) && let Some(base_url) = fallback_base(&base)
-            && let Some(resource_index) = self.storage.find_latest_by_base_url(base_url).await?
+            && let Some(resource_index) = self.fallback_candidate(base_url, None).await?
             && resource_index.canonical_url != base
             && resource_index.matches_base(base_url)
         {
@@ -409,90 +411,109 @@ impl CanonicalResolver {
         result
     }
 
+    fn compare_candidates(&self, a: &ResourceIndex, b: &ResourceIndex) -> std::cmp::Ordering {
+        let rank = |item: &ResourceIndex| {
+            self.resolution_config
+                .package_priorities
+                .iter()
+                .position(|name| name == &item.package_name)
+                .unwrap_or(usize::MAX)
+        };
+        // Earlier entries in the configuration win a max_by comparison.
+        rank(b).cmp(&rank(a)).then_with(|| a.compare_version(b))
+    }
+
+    async fn exact_candidate(
+        &self,
+        canonical: &str,
+        release: Option<&str>,
+    ) -> Result<Option<ResourceIndex>> {
+        // Keep the indexed lookup for the default policy. A resolver-local
+        // preference must see every matching package, including older ones.
+        if self.resolution_config.package_priorities.is_empty() {
+            return match release {
+                Some(version) => {
+                    self.storage
+                        .find_resource_with_fhir_version(canonical, version)
+                        .await
+                }
+                None => self.storage.find_resource(canonical).await,
+            };
+        }
+        Ok(self
+            .storage
+            .find_by_base_url(canonical)
+            .await?
+            .into_iter()
+            .filter(|item| {
+                item.canonical_url == canonical && release.is_none_or(|v| item.fhir_version == v)
+            })
+            .max_by(|a, b| self.compare_candidates(a, b)))
+    }
+
+    async fn fallback_candidate(
+        &self,
+        base: &str,
+        release: Option<&str>,
+    ) -> Result<Option<ResourceIndex>> {
+        if release.is_none() && self.resolution_config.package_priorities.is_empty() {
+            return self.storage.find_latest_by_base_url(base).await;
+        }
+        Ok(self
+            .storage
+            .find_by_base_url(base)
+            .await?
+            .into_iter()
+            .filter(|item| {
+                item.matches_base(base) && release.is_none_or(|v| item.fhir_version == v)
+            })
+            .max_by(|a, b| self.compare_candidates(a, b)))
+    }
+
     async fn resolve_with_version_candidates(
         &self,
         base_canonical: &str,
         desired: &PackageVersion,
         fhir_version: Option<&str>,
-    ) -> Result<Option<crate::domain::ResourceIndex>> {
-        // Candidates: the URL itself, or the URL with a version path segment
-        // (`…/Foo/1.0.0`); never a sibling that merely shares the prefix
-        // (`…/Foo-bar`).
-        let mut candidates: Vec<_> = self
+    ) -> Result<Option<ResourceIndex>> {
+        let preference = &self.resolution_config.version_preference;
+        let compatible = match (preference, &desired.semver) {
+            (VersionPreference::Compatible, Some(want)) => {
+                semver::VersionReq::parse(&format!("^{want}")).ok()
+            }
+            _ => None,
+        };
+        let prefix = format!("{}.", desired.original);
+        let quality = |version: &str| {
+            if version == desired.original {
+                Some(3)
+            } else if !matches!(preference, VersionPreference::Exact)
+                && version.starts_with(&prefix)
+            {
+                Some(2)
+            } else if let Some(req) = &compatible
+                && semver::Version::parse(version.trim_start_matches('v'))
+                    .is_ok_and(|v| req.matches(&v))
+            {
+                Some(1)
+            } else {
+                None
+            }
+        };
+        // Prefer an exact pin over partial and compatible matches. Only then
+        // compare package priorities and versions, without sorting the catalog.
+        Ok(self
             .storage
             .find_by_base_url(base_canonical)
             .await?
             .into_iter()
-            .filter(|ri| {
-                fhir_version.is_none_or(|version| ri.fhir_version == version)
-                    && ri.matches_base(base_canonical)
+            .filter(|item| {
+                item.matches_base(base_canonical)
+                    && fhir_version.is_none_or(|v| item.fhir_version == v)
             })
-            .collect();
-        if candidates.is_empty() {
-            return Ok(None);
-        }
-
-        // Try exact version match
-        if let Some(exact) = candidates.iter().find(|ri| {
-            ri.version
-                .as_ref()
-                .map(|v| v == &desired.original)
-                .unwrap_or(false)
-        }) {
-            return Ok(Some(exact.clone()));
-        }
-
-        if matches!(
-            self.resolution_config.version_preference,
-            VersionPreference::Exact
-        ) {
-            return Ok(None);
-        }
-
-        // A partial version (`1.2`) matches its most recent completion
-        // (`1.2.0`, `1.2.3`), as FHIR canonical references allow.
-        let prefix = format!("{}.", desired.original);
-        let partial = candidates
-            .iter()
-            .filter(|ri| {
-                ri.version
-                    .as_deref()
-                    .is_some_and(|v| v.starts_with(&prefix))
-            })
-            .max_by(|a, b| a.compare_version(b));
-        if let Some(latest) = partial {
-            return Ok(Some(latest.clone()));
-        }
-
-        // If compatibility policy is enabled, select highest compatible version (same major via caret)
-        if matches!(
-            self.resolution_config.version_preference,
-            VersionPreference::Compatible
-        ) && let Some(want) = &desired.semver
-        {
-            let req =
-                semver::VersionReq::parse(&format!("^{want}")).unwrap_or(semver::VersionReq::STAR);
-            candidates.sort_by(|a, b| {
-                let va = a.version.as_deref().unwrap_or("");
-                let vb = b.version.as_deref().unwrap_or("");
-                match (
-                    semver::Version::parse(va.trim_start_matches('v')),
-                    semver::Version::parse(vb.trim_start_matches('v')),
-                ) {
-                    (Ok(va), Ok(vb)) => vb.cmp(&va),
-                    _ => vb.cmp(va),
-                }
-            });
-            for ri in candidates {
-                if let Some(vs) = ri.version.as_deref()
-                    && let Ok(v) = semver::Version::parse(vs.trim_start_matches('v'))
-                    && req.matches(&v)
-                {
-                    return Ok(Some(ri));
-                }
-            }
-        }
-        Ok(None)
+            .filter_map(|item| Some((quality(item.version.as_deref()?)?, item)))
+            .max_by(|(qa, a), (qb, b)| qa.cmp(qb).then_with(|| self.compare_candidates(a, b)))
+            .map(|(_, item)| item))
     }
 
     /// Resolves a canonical URL to a specific version of a FHIR resource.
@@ -542,7 +563,7 @@ impl CanonicalResolver {
             };
 
         // Try exact match with versioned URL
-        if let Some(resource_index) = self.storage.find_resource(&versioned_url).await?
+        if let Some(resource_index) = self.exact_candidate(&versioned_url, None).await?
             && resource_index
                 .version
                 .as_deref()
@@ -555,21 +576,19 @@ impl CanonicalResolver {
         }
 
         // Try to find resource with specific version
-        let resources_by_type = self.get_resources_by_base_url(canonical_url).await?;
-        for resource_index in resources_by_type {
-            if resource_index.matches_base(canonical_url)
-                && let Some(resource_version) = &resource_index.version
-                && resource_version == version
-            {
-                debug!("Found resource with matching version");
-                return self
-                    .build_resolved_resource(
-                        canonical_url,
-                        resource_index,
-                        ResolutionPath::ExactMatch,
-                    )
-                    .await;
-            }
+        if let Some(resource_index) = self
+            .storage
+            .find_by_base_url(canonical_url)
+            .await?
+            .into_iter()
+            .filter(|item| {
+                item.matches_base(canonical_url) && item.version.as_deref() == Some(version)
+            })
+            .max_by(|a, b| self.compare_candidates(a, b))
+        {
+            return self
+                .build_resolved_resource(canonical_url, resource_index, ResolutionPath::ExactMatch)
+                .await;
         }
 
         Err(ResolutionError::CanonicalUrlNotFound {
@@ -617,11 +636,7 @@ impl CanonicalResolver {
                 .await;
         }
 
-        if let Some(resource_index) = self
-            .storage
-            .find_resource_with_fhir_version(base, fhir_version)
-            .await?
-        {
+        if let Some(resource_index) = self.exact_candidate(base, Some(fhir_version)).await? {
             return self
                 .build_resolved_resource(canonical_url, resource_index, ResolutionPath::ExactMatch)
                 .await;
@@ -633,12 +648,8 @@ impl CanonicalResolver {
         ) {
             None
         } else if let Some(fallback) = fallback_base(base) {
-            self.storage
-                .find_by_base_url(fallback)
+            self.fallback_candidate(fallback, Some(fhir_version))
                 .await?
-                .into_iter()
-                .filter(|idx| idx.fhir_version == fhir_version && idx.matches_base(fallback))
-                .max_by(ResourceIndex::compare_version)
         } else {
             None
         };
@@ -798,14 +809,6 @@ impl CanonicalResolver {
             .filter(|url| !url.contains("#")) // Filter out composite keys
             .collect()
     }
-    /// Get all resources that match a base URL pattern
-    async fn get_resources_by_base_url(
-        &self,
-        base_url: &str,
-    ) -> Result<Vec<crate::domain::ResourceIndex>> {
-        // Use storage pre-index for base URL lookups
-        self.storage.find_by_base_url(base_url).await
-    }
 
     /// Perform fuzzy matching on canonical URLs
     async fn fuzzy_match(
@@ -839,8 +842,7 @@ impl CanonicalResolver {
             // look up every candidate negates the benefit of the index.
             let Some(url) = best else { return Ok(None) };
             Ok(self
-                .storage
-                .find_resource(&url)
+                .exact_candidate(&url, None)
                 .await?
                 .map(|entry| (entry, threshold)))
         }
@@ -858,11 +860,13 @@ impl CanonicalResolver {
                     best_match = Some(resource_index);
                 }
             }
-            if let Some(resource_index) = best_match {
-                Ok(Some((resource_index, best_similarity)))
-            } else {
-                Ok(None)
-            }
+            let Some(best) = best_match else {
+                return Ok(None);
+            };
+            Ok(self
+                .exact_candidate(&best.canonical_url, None)
+                .await?
+                .map(|item| (item, best_similarity)))
         }
     }
 

@@ -844,3 +844,68 @@ async fn exact_lookup_prefers_the_latest_business_version_within_priority_and_re
     let pinned = resolver.resolve(&format!("{url}|1.10.0")).await.unwrap();
     assert_eq!(pinned.package_info.name, "new.pkg");
 }
+
+#[tokio::test]
+async fn configured_package_priority_breaks_ties_only_after_filtering_release_and_pin() {
+    let dir = setup_test_env();
+    let storage = Arc::new(
+        SqliteStorage::new(StorageConfig {
+            cache_dir: dir.path().join("cache"),
+            packages_dir: dir.path().join("packages"),
+            max_cache_size: "100MB".into(),
+            connection_pool_size: 2,
+            fhir_cache_compat: false,
+        })
+        .await
+        .unwrap(),
+    );
+    let url = "http://example.com/ValueSet/shared";
+    for (name, version, release) in [
+        ("common.pkg", "1.0.0", "4.0.1"),
+        ("local.pkg", "1.0.0", "4.0.1"),
+        ("next.pkg", "1.10.0", "4.0.1"),
+        ("next.release", "2.0.0", "5.0.0"),
+    ] {
+        let mut pkg = value_set_package(&dir, name, url, version);
+        pkg.manifest.fhir_versions = Some(vec![release.into()]);
+        storage.add_package(pkg).await.unwrap();
+    }
+    let resolver = CanonicalResolver::with_config(
+        storage,
+        ResolutionConfig {
+            package_priorities: vec!["local.pkg".into(), "next.release".into(), "next.pkg".into()],
+            version_preference: VersionPreference::Compatible,
+            ..Default::default()
+        },
+    )
+    .await;
+    let pin = format!("{url}|1.0.0");
+    for answer in [
+        resolver.resolve(url).await,
+        resolver.resolve(&pin).await,
+        resolver.resolve_with_version(url, "1.0.0").await,
+        resolver.resolve_with_fhir_version(url, "4.0.1").await,
+        resolver.resolve_with_fhir_version(&pin, "4.0.1").await,
+        resolver.resolve(&format!("{url}/9.0.0")).await,
+    ] {
+        assert_eq!(answer.unwrap().package_info.name, "local.pkg");
+    }
+    let release = resolver
+        .resolve_with_fhir_version(url, "5.0.0")
+        .await
+        .unwrap();
+    assert_eq!(release.package_info.name, "next.release");
+    assert!(
+        resolver
+            .resolve_with_fhir_version(&pin, "5.0.0")
+            .await
+            .is_err()
+    );
+    for business_version in ["1.10.0", "1.0.9"] {
+        let resolved = resolver
+            .resolve(&format!("{url}|{business_version}"))
+            .await
+            .unwrap();
+        assert_eq!(resolved.package_info.name, "next.pkg");
+    }
+}

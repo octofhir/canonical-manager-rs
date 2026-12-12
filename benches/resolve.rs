@@ -5,7 +5,8 @@
 //! shuffle of known URLs. P50/P99 are reported by criterion's default
 //! statistics.
 //!
-//! Run with `cargo bench --bench resolve`.
+//! Run with `cargo bench --bench resolve`. To include the trigram index,
+//! run `cargo bench --bench resolve --features fuzzy-search`.
 
 mod common;
 
@@ -56,6 +57,41 @@ fn bench_resolve(c: &mut Criterion) {
     runtime.block_on(async move {
         drop(fixture);
     });
+
+    #[cfg(feature = "fuzzy-search")]
+    bench_fuzzy(c);
+}
+
+#[cfg(feature = "fuzzy-search")]
+fn bench_fuzzy(c: &mut Criterion) {
+    use octofhir_canonical_manager::fuzzy::NGramIndex;
+
+    let urls = (0..5000)
+        .map(|i| format!("https://example.org/fhir/StructureDefinition/Patient-Profile-{i:05}"))
+        .collect::<Vec<_>>();
+    let queries = (0..20)
+        .map(|i| {
+            format!(
+                "https://example.org/fhir/StructureDefinition/Patient-Prfile-{:05}",
+                i * 199
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut group = c.benchmark_group("fuzzy_canonicals");
+    group.throughput(Throughput::Elements(urls.len() as u64));
+    group.bench_function("build_5000", |b| {
+        b.iter(|| NGramIndex::build_from_urls(black_box(&urls).iter().cloned()))
+    });
+    let index = NGramIndex::build_from_urls(urls);
+    group.throughput(Throughput::Elements(queries.len() as u64));
+    group.bench_function("top_20", |b| {
+        b.iter(|| {
+            for query in &queries {
+                black_box(index.query(black_box(query), 20));
+            }
+        })
+    });
+    group.finish();
 }
 
 criterion_group!(benches, bench_resolve);

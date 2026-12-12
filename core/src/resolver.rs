@@ -5,7 +5,9 @@ use crate::error::{ResolutionError, Result};
 use crate::package::FhirResource;
 use crate::traits::SearchStorage;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 use tracing::{debug, info, warn};
 use url::Url;
 
@@ -44,15 +46,16 @@ use url::Url;
 pub struct CanonicalResolver {
     storage: Arc<dyn SearchStorage + Send + Sync>,
     resolution_config: ResolutionConfig,
-    /// `(package_name, package_version) -> PackageInfo` cache. Populated
-    /// lazily on first resolve; refreshed on miss. The package list
-    /// changes only on install/remove, so cache hits dominate the
-    /// resolve hot path. Cuts a per-resolve `list_packages()` SELECT.
-    package_info_cache: parking_lot::RwLock<
-        std::collections::HashMap<(String, String), crate::domain::PackageInfo>,
-    >,
+    cache: parking_lot::RwLock<Arc<ResolverCache>>,
+}
+
+// Each storage generation owns its own lazy snapshots. A slow lookup that
+// started before invalidation can only populate its original generation.
+#[derive(Default)]
+struct ResolverCache {
+    packages: OnceCell<HashMap<String, HashMap<String, PackageInfo>>>,
     #[cfg(feature = "fuzzy-search")]
-    fuzzy_index: crate::fuzzy::NGramIndex,
+    fuzzy: OnceCell<crate::fuzzy::NGramIndex>,
 }
 
 /// Configuration for canonical URL resolution behavior.
@@ -193,23 +196,7 @@ impl CanonicalResolver {
     /// # }
     /// ```
     pub async fn new(storage: Arc<dyn SearchStorage + Send + Sync>) -> Self {
-        #[cfg(feature = "fuzzy-search")]
-        let fuzzy_index = {
-            let urls: Vec<String> = storage
-                .get_cache_entries()
-                .await
-                .iter()
-                .map(|ri| ri.canonical_url.clone())
-                .collect();
-            crate::fuzzy::NGramIndex::build_from_urls(urls)
-        };
-        Self {
-            storage,
-            resolution_config: ResolutionConfig::default(),
-            package_info_cache: parking_lot::RwLock::new(Default::default()),
-            #[cfg(feature = "fuzzy-search")]
-            fuzzy_index,
-        }
+        Self::with_config(storage, ResolutionConfig::default()).await
     }
 
     /// Creates a new canonical resolver with custom configuration.
@@ -252,23 +239,60 @@ impl CanonicalResolver {
         storage: Arc<dyn SearchStorage + Send + Sync>,
         config: ResolutionConfig,
     ) -> Self {
-        #[cfg(feature = "fuzzy-search")]
-        let fuzzy_index = {
-            let urls: Vec<String> = storage
-                .get_cache_entries()
-                .await
-                .iter()
-                .map(|ri| ri.canonical_url.clone())
-                .collect();
-            crate::fuzzy::NGramIndex::build_from_urls(urls)
-        };
         Self {
             storage,
             resolution_config: config,
-            package_info_cache: parking_lot::RwLock::new(Default::default()),
-            #[cfg(feature = "fuzzy-search")]
-            fuzzy_index,
+            cache: Default::default(),
         }
+    }
+
+    /// Drop cached package metadata and fuzzy candidates after a direct
+    /// storage change. Manager operations invalidate their own resolver.
+    /// Snapshots are rebuilt only on demand.
+    pub fn invalidate(&self) {
+        *self.cache.write() = Arc::default();
+    }
+
+    async fn package_info(&self, name: &str, version: &str) -> Result<PackageInfo> {
+        let mut snapshot = Arc::clone(&self.cache.read());
+        if let Some(packages) = snapshot.packages.get() {
+            if let Some(info) = packages
+                .get(name)
+                .and_then(|versions| versions.get(version))
+            {
+                return Ok(info.clone());
+            }
+            // A direct storage user may install a new coordinate between
+            // resolves. Refresh once on a miss, sharing any concurrent refresh.
+            let mut active = self.cache.write();
+            if Arc::ptr_eq(&active, &snapshot) {
+                *active = Arc::default();
+            }
+            snapshot = Arc::clone(&active);
+        }
+        let packages = snapshot
+            .packages
+            .get_or_try_init(|| async {
+                let mut packages: HashMap<String, HashMap<String, PackageInfo>> = HashMap::new();
+                for package in self.storage.list_packages().await? {
+                    packages
+                        .entry(package.name.clone())
+                        .or_default()
+                        .insert(package.version.clone(), package);
+                }
+                Result::Ok(packages)
+            })
+            .await?;
+        packages
+            .get(name)
+            .and_then(|versions| versions.get(version))
+            .cloned()
+            .ok_or_else(|| {
+                ResolutionError::CanonicalUrlNotFound {
+                    url: format!("Package {name}@{version} not found"),
+                }
+                .into()
+            })
     }
 
     /// Resolves a canonical URL to a FHIR resource.
@@ -824,31 +848,35 @@ impl CanonicalResolver {
     ) -> Result<Option<(crate::domain::ResourceIndex, f64)>> {
         #[cfg(feature = "fuzzy-search")]
         {
-            let max_candidates = self.resolution_config.fuzzy_max_candidates;
-            let candidates = self
-                .fuzzy_index
-                .query(canonical_url, max_candidates)
-                .into_iter()
-                .map(|(u, _)| u)
-                .collect::<Vec<_>>();
-            let cache = self.storage.get_cache_entries().await;
-            let mut best: Option<(crate::domain::ResourceIndex, f64)> = None;
-            for u in &candidates {
-                // Find matching resource(s) - may have multiple with same URL across packages
-                for ri in cache.iter().filter(|ri| &ri.canonical_url == u) {
-                    let sim = self.calculate_similarity(canonical_url, u);
-                    if sim > self.resolution_config.fuzzy_matching_threshold {
-                        if let Some((_, best_sim)) = &best {
-                            if sim > *best_sim {
-                                best = Some((ri.clone(), sim));
-                            }
-                        } else {
-                            best = Some((ri.clone(), sim));
-                        }
-                    }
+            let snapshot = Arc::clone(&self.cache.read());
+            let index = snapshot
+                .fuzzy
+                .get_or_init(|| async {
+                    let entries = self.storage.get_cache_entries().await;
+                    crate::fuzzy::NGramIndex::build_from_urls(
+                        entries.into_iter().map(|entry| entry.canonical_url),
+                    )
+                })
+                .await;
+            let candidates =
+                index.query(canonical_url, self.resolution_config.fuzzy_max_candidates);
+            let mut threshold = self.resolution_config.fuzzy_matching_threshold;
+            let mut best = None;
+            for (url, _) in candidates {
+                let similarity = self.calculate_similarity(canonical_url, &url);
+                if similarity > threshold {
+                    threshold = similarity;
+                    best = Some(url);
                 }
             }
-            Ok(best)
+            // Read only the winning resource. Fetching the full catalog to
+            // look up every candidate negates the benefit of the index.
+            let Some(url) = best else { return Ok(None) };
+            Ok(self
+                .storage
+                .find_resource(&url)
+                .await?
+                .map(|entry| (entry, threshold)))
         }
         #[cfg(not(feature = "fuzzy-search"))]
         {
@@ -929,35 +957,12 @@ impl CanonicalResolver {
         // Get the full resource content
         let resource = self.storage.get_resource(&resource_index).await?;
 
-        // Look up `PackageInfo` via the in-memory cache; on miss, refresh
-        // from `list_packages()` once and re-check. Drops one SQL roundtrip
-        // per resolve in the steady state.
-        let key = (
-            resource_index.package_name.clone(),
-            resource_index.package_version.clone(),
-        );
-        let package_info = {
-            let cached = self.package_info_cache.read().get(&key).cloned();
-            match cached {
-                Some(p) => p,
-                None => {
-                    let fresh = self.storage.list_packages().await?;
-                    let mut cache = self.package_info_cache.write();
-                    cache.clear();
-                    for p in &fresh {
-                        cache.insert((p.name.clone(), p.version.clone()), p.clone());
-                    }
-                    cache.get(&key).cloned().ok_or_else(|| {
-                        ResolutionError::CanonicalUrlNotFound {
-                            url: format!(
-                                "Package {}@{} not found",
-                                resource_index.package_name, resource_index.package_version
-                            ),
-                        }
-                    })?
-                }
-            }
-        };
+        let package_info = self
+            .package_info(
+                &resource_index.package_name,
+                &resource_index.package_version,
+            )
+            .await?;
 
         // Build legacy ResourceMetadata from new ResourceIndex fields
         let metadata = ResourceMetadata {

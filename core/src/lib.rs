@@ -813,7 +813,7 @@ impl CanonicalManager {
         } else {
             self.storage.add_package(pkg).await
         };
-        self.search_engine.invalidate();
+        self.invalidate_indexes();
         added
     }
 
@@ -1661,7 +1661,7 @@ impl CanonicalManager {
         let extracted_count = extracted.len();
 
         let added = self.storage.add_packages_batch(extracted).await;
-        self.search_engine.invalidate();
+        self.invalidate_indexes();
         added?;
 
         // Record provenance per-package. Best-effort: a failed provenance
@@ -2025,7 +2025,7 @@ impl CanonicalManager {
             // Add to storage (simplified - no complex indexing)
             debug!("Adding package {} to storage...", package_key);
             let added = self.storage.add_package(&extracted).await;
-            self.search_engine.invalidate();
+            self.invalidate_indexes();
             added?;
             #[cfg(feature = "metrics")]
             {
@@ -2490,7 +2490,7 @@ impl CanonicalManager {
 
             // Add package to unified storage
             let added = self.storage.add_package(&updated_extracted).await;
-            self.search_engine.invalidate();
+            self.invalidate_indexes();
             if let Err(e) = added {
                 match &e {
                     crate::error::FcmError::Storage(
@@ -3110,7 +3110,7 @@ impl CanonicalManager {
         info!("Removing package: {}@{}", name, version);
 
         let removed = self.storage.remove_package(name, version).await;
-        self.search_engine.invalidate();
+        self.invalidate_indexes();
         let removed = removed?;
         let folder = self
             .config
@@ -3271,6 +3271,13 @@ impl CanonicalManager {
     /// Compact the bundled database. Custom backends handle this separately.
     pub async fn compact_storage(&self) -> Result<()> {
         self.storage.compact().await
+    }
+
+    /// Invalidate search and resolution snapshots after changing the backing
+    /// store directly. Package changes made through this manager already do so.
+    pub fn invalidate_indexes(&self) {
+        self.resolver.invalidate();
+        self.search_engine.invalidate();
     }
 
     /// Get a reference to the unified storage system

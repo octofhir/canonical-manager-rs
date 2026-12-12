@@ -359,3 +359,83 @@ async fn test_load_multiple_packages_from_directories() {
     assert!(packages.iter().any(|p| p.contains("package.one@1.0.0")));
     assert!(packages.iter().any(|p| p.contains("package.two@2.0.0")));
 }
+
+#[tokio::test]
+async fn reinstalling_the_same_coordinate_refreshes_cached_package_details() {
+    let dir = TempDir::new().unwrap();
+    let manager = CanonicalManager::new(FcmConfig::test_config(dir.path()))
+        .await
+        .unwrap();
+    let source = create_test_package_dir(dir.path(), "example.ig", "1.0.0").await;
+    let canonical = "http://example.org/example.ig/StructureDefinition/custom-patient";
+    manager.load_from_directory(&source, None).await.unwrap();
+    let original = manager.resolve(canonical).await.unwrap();
+    assert_eq!(original.package_info.fhir_version, "4.0.1");
+    assert_eq!(original.package_info.resource_count, 2);
+
+    manager.remove_package("example.ig", "1.0.0").await.unwrap();
+    assert!(manager.resolve(canonical).await.is_err());
+    let manifest = source.join("package.json");
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).await.unwrap()).unwrap();
+    data["fhirVersions"] = serde_json::json!(["5.0.0"]);
+    fs::write(&manifest, data.to_string()).await.unwrap();
+    fs::remove_file(source.join("Patient-example.json"))
+        .await
+        .unwrap();
+    manager.load_from_directory(&source, None).await.unwrap();
+
+    let fresh = manager.resolve(canonical).await.unwrap();
+    assert_eq!(fresh.package_info.fhir_version, "5.0.0");
+    assert_eq!(fresh.package_info.resource_count, 1);
+    assert_eq!(original.package_info.fhir_version, "4.0.1");
+}
+
+#[cfg(feature = "fuzzy-search")]
+#[tokio::test]
+async fn fuzzy_candidates_see_a_package_installed_before_the_first_query() {
+    use octofhir_canonical_manager::resolver::{
+        CanonicalResolver, ResolutionConfig, ResolutionPath,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let manager = CanonicalManager::new(FcmConfig::test_config(dir.path()))
+        .await
+        .unwrap();
+    let resolver = CanonicalResolver::with_config(
+        manager.storage().search_storage(),
+        ResolutionConfig {
+            enable_fuzzy_matching: true,
+            ..ResolutionConfig::default()
+        },
+    )
+    .await;
+    let source = create_test_package_dir(dir.path(), "example.ig", "1.0.0").await;
+    manager.load_from_directory(&source, None).await.unwrap();
+
+    let hit = resolver
+        .resolve("http://example.org/example.ig/StructureDefinition/custom-patien")
+        .await
+        .unwrap();
+    assert!(matches!(
+        hit.resolution_path,
+        ResolutionPath::FuzzyMatch { .. }
+    ));
+    assert_eq!(hit.resource.id, "custom-patient");
+    manager.remove_package("example.ig", "1.0.0").await.unwrap();
+    resolver.invalidate();
+    assert!(
+        resolver
+            .resolve("http://example.org/example.ig/StructureDefinition/custom-patien")
+            .await
+            .is_err()
+    );
+    manager.load_from_directory(&source, None).await.unwrap();
+    resolver.invalidate();
+    assert!(
+        resolver
+            .resolve("http://example.org/example.ig/StructureDefinition/custom-patien")
+            .await
+            .is_ok()
+    );
+}

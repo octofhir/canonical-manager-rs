@@ -5,6 +5,10 @@ read every resource once, and then repeatedly resolve a fixed set of URLs.
 It exercises the public Rust API and the [HL7 community FHIR Package Loader](https://github.com/FHIR/fhir-package-loader).
 It requires no patient data, terminology server or registry during measurement.
 
+Read the [latest exact lookup results](reads.md) for the current baseline.
+The [earlier package loading measurements](#recorded-package-loading-runs)
+use the same workloads with different revisions.
+
 ## Reproduce
 
 To repeat the Linux comparison on GitHub, open the
@@ -86,14 +90,6 @@ to `target/us-core/results.json`. Set `ROUNDS` and `PASSES` to override the defa
   the median across rounds. A warm pass still incurs misses if the working
   set exceeds cache capacity.
 
-The comparison measures several changes together. The current loader reads
-indexed files concurrently and can reuse the original bytes during indexing.
-SQLite also reuses prepared statements. On macOS, the content store groups
-the device flush for files already synced on the same device. See
-[Darwin fcntl(2)](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/fcntl.2#L229-L244).
-The result cannot isolate the contribution of each change or predict the
-effect on a different operating system.
-
 ## What each worker returns
 
 | Worker | Public API and cache policy |
@@ -118,6 +114,14 @@ validation, network installation or end-to-end application performance.
 These earlier runs compare the package loader with `f19cbc4`. To reproduce
 them, use the revision linked for each run and its original benchmark
 scripts. The current baseline already includes the package loading changes.
+
+The package loading comparison measures several changes together. The loader
+reads indexed files concurrently and can reuse original bytes during indexing.
+SQLite also reuses prepared statements. On macOS, the content store groups
+the device flush for files already synced on the same device. See
+[Darwin fcntl(2)](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/fcntl.2#L229-L244).
+The result cannot isolate the contribution of each change or predict the
+effect on a different operating system.
 
 Compare workers **within each run**. The operating system, processor and disk
 differ between machines. The Rust load time includes a durable SQLite index

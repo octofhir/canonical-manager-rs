@@ -449,8 +449,8 @@ The canonical manager is optimized for speed and reliability:
 ### Benchmarks
 The [US Core 7.0.0 benchmark](benches/us-core/README.md) measures local package
 loading, the first 211 canonical lookups and repeated reads with different
-cache sizes. It includes Linux and macOS samples and instructions for rerunning
-the comparison.
+cache sizes. See the [Linux and macOS lookup results](benches/us-core/reads.md)
+for timings with the default manager and the opt-in resolution cache.
 
 Run `cargo bench` for the [Criterion benchmarks](benches/) covering resolution,
 search, installation, lockfiles, content storage and tar extraction.

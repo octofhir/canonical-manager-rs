@@ -1,7 +1,8 @@
 {
   "env": {
-    "sha": "54362b503463ea268849653082a16210e5e09cf1",
-    "sourceSha256": "5b36ca3e34010d37bdd627cd5d1cdd9e0ef6df7652de0be8b968f7ea72782191",
+    "sha": "517a8942c61a90c4f5b21f3012e94da68d258a3a",
+    "sourceSha256": "680f305736f3308cae39b46ade05a31b8b4eda7133def4fcd0192da286753a44",
+    "baselineSha": "f19cbc44aa038040e8f8bb6ea312c901e84977f5",
     "dirtyLibrary": false,
     "cpu": "Apple M1",
     "platform": [
@@ -14,411 +15,823 @@
     "loader": "2.3.0",
     "package": "hl7.fhir.us.core#7.0.0",
     "fixtureSha256": "f2da8d524d1c6ab7ce78d9b360b2af990c3143aa7b8b7dfa45a92f5f2f88291e",
-    "rounds": 10,
+    "rounds": 14,
     "passes": 3
   },
   "samples": [
     {
       "js": {
-        "loadMs": 140.23112500000002,
-        "firstMs": 75.71583300000003,
-        "profilesMs": 5.397916666666656,
-        "allMs": 47.92509733333335,
+        "loadMs": 144.802583,
+        "firstMs": 67.79258299999998,
+        "profilesMs": 8.22779166666667,
+        "allMs": 50.52175000000003,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 51.56716666666666,
+        "firstMs": 54.741708,
+        "loadMs": 882.360375,
+        "profilesMs": 31.975736333333334,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsFit": {
+        "loadMs": 139.68050000000002,
+        "firstMs": 78.180792,
+        "profilesMs": 5.7331666666666665,
+        "allMs": 18.320388999999995,
         "verified": 211
       },
       "rustFit": {
-        "allMs": 0.020666666666666667,
-        "firstMs": 51.148625,
-        "loadMs": 908.4432909999999,
-        "profilesMs": 0.006388666666666667,
-        "verified": 211
-      },
-      "jsFit": {
-        "loadMs": 128.411375,
-        "firstMs": 72.77920800000004,
-        "profilesMs": 5.74533333333333,
-        "allMs": 17.229819666666668,
-        "verified": 211
+        "allMs": 0.019708333333333335,
+        "firstMs": 76.283125,
+        "loadMs": 102.770042,
+        "profilesMs": 0.0058196666666666666,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "jsClone": {
-        "loadMs": 146.27337500000002,
-        "firstMs": 112.35224999999997,
-        "profilesMs": 30.467361333333354,
-        "allMs": 79.39677766666667,
+        "loadMs": 136.575792,
+        "firstMs": 112.29345899999998,
+        "profilesMs": 28.253486333333324,
+        "allMs": 79.766014,
         "verified": 211
       },
+      "rustFitBefore": {
+        "allMs": 0.019264,
+        "firstMs": 54.553417,
+        "loadMs": 905.990625,
+        "profilesMs": 0.005833333333333333,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
       "rust": {
-        "allMs": 53.91384733333333,
-        "firstMs": 64.530792,
-        "loadMs": 905.770458,
-        "profilesMs": 29.668485999999998,
-        "verified": 211
+        "allMs": 55.362291666666664,
+        "firstMs": 55.1055,
+        "loadMs": 94.479792,
+        "profilesMs": 32.710722000000004,
+        "verified": 211,
+        "verifiedBlobs": 211
       }
     },
     {
-      "rustFit": {
-        "allMs": 0.019597,
-        "firstMs": 54.90175,
-        "loadMs": 893.583,
-        "profilesMs": 0.006027666666666666,
-        "verified": 211
+      "rustBefore": {
+        "allMs": 50.62955566666667,
+        "firstMs": 50.451,
+        "loadMs": 886.15325,
+        "profilesMs": 31.21025,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "jsFit": {
-        "loadMs": 139.679584,
-        "firstMs": 85.01733300000001,
-        "profilesMs": 5.5904306666666725,
-        "allMs": 18.305958333333326,
+        "loadMs": 136.031541,
+        "firstMs": 81.22420799999998,
+        "profilesMs": 5.40765266666665,
+        "allMs": 17.497527666666656,
         "verified": 211
+      },
+      "rustFit": {
+        "allMs": 0.02005566666666667,
+        "firstMs": 58.412334,
+        "loadMs": 88.211833,
+        "profilesMs": 0.006166666666666667,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "jsClone": {
-        "loadMs": 144.847375,
-        "firstMs": 111.02025000000003,
-        "profilesMs": 27.892055666666653,
-        "allMs": 75.45626400000003,
+        "loadMs": 135.54325,
+        "firstMs": 116.08391699999999,
+        "profilesMs": 29.418486333333323,
+        "allMs": 80.73534733333331,
         "verified": 211
       },
+      "rustFitBefore": {
+        "allMs": 0.019514,
+        "firstMs": 53.945833,
+        "loadMs": 956.137333,
+        "profilesMs": 0.014277666666666668,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
       "rust": {
-        "allMs": 74.414986,
-        "firstMs": 55.390417,
-        "loadMs": 886.8149579999999,
-        "profilesMs": 33.05227766666667,
-        "verified": 211
+        "allMs": 55.084111,
+        "firstMs": 56.071166999999996,
+        "loadMs": 94.92845799999999,
+        "profilesMs": 35.096347333333334,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "js": {
-        "loadMs": 131.455209,
-        "firstMs": 81.15170799999999,
-        "profilesMs": 5.384694666666651,
-        "allMs": 48.77209733333333,
+        "loadMs": 139.205459,
+        "firstMs": 69.702583,
+        "profilesMs": 6.497000000000014,
+        "allMs": 50.39255566666666,
         "verified": 211
       }
     },
     {
       "jsFit": {
-        "loadMs": 145.983167,
-        "firstMs": 68.69358300000005,
-        "profilesMs": 5.666749999999998,
-        "allMs": 16.441472333333348,
+        "loadMs": 183.10550000000003,
+        "firstMs": 72.52699999999999,
+        "profilesMs": 6.178361333333328,
+        "allMs": 22.444930333333332,
         "verified": 211
       },
-      "jsClone": {
-        "loadMs": 126.96270899999996,
-        "firstMs": 100.52195799999998,
-        "profilesMs": 27.87224999999997,
-        "allMs": 73.82618066666669,
-        "verified": 211
-      },
-      "rust": {
-        "allMs": 52.342625000000005,
-        "firstMs": 56.074958,
-        "loadMs": 871.248375,
-        "profilesMs": 33.127583333333334,
-        "verified": 211
-      },
-      "js": {
-        "loadMs": 137.53891700000003,
-        "firstMs": 72.97583300000002,
-        "profilesMs": 6.636444333333334,
-        "allMs": 50.60545833333331,
-        "verified": 211
-      },
-      "rustFit": {
-        "allMs": 0.03193033333333333,
-        "firstMs": 59.542459,
-        "loadMs": 901.423417,
-        "profilesMs": 0.005971999999999999,
-        "verified": 211
-      }
-    },
-    {
-      "jsClone": {
-        "loadMs": 142.91491599999998,
-        "firstMs": 119.115834,
-        "profilesMs": 30.180235999999997,
-        "allMs": 79.11611099999998,
-        "verified": 211
-      },
-      "rust": {
-        "allMs": 54.38031966666667,
-        "firstMs": 55.153,
-        "loadMs": 910.770208,
-        "profilesMs": 32.157097,
-        "verified": 211
-      },
-      "js": {
-        "loadMs": 147.089625,
-        "firstMs": 74.37770799999998,
-        "profilesMs": 6.346499999999992,
-        "allMs": 49.97816666666665,
-        "verified": 211
-      },
-      "rustFit": {
-        "allMs": 0.01975,
-        "firstMs": 54.850916999999995,
-        "loadMs": 909.2498340000001,
-        "profilesMs": 0.005861333333333333,
-        "verified": 211
-      },
-      "jsFit": {
-        "loadMs": 139.52858300000003,
-        "firstMs": 72.82529199999999,
-        "profilesMs": 5.5678609999999935,
-        "allMs": 17.352735999999993,
-        "verified": 211
-      }
-    },
-    {
-      "rust": {
-        "allMs": 52.26613866666667,
-        "firstMs": 56.255208,
-        "loadMs": 958.024125,
-        "profilesMs": 31.675680333333336,
-        "verified": 211
-      },
-      "js": {
-        "loadMs": 135.572792,
-        "firstMs": 72.22724999999997,
-        "profilesMs": 5.882944333333323,
-        "allMs": 50.878736333333336,
-        "verified": 211
-      },
-      "rustFit": {
-        "allMs": 0.019944333333333335,
-        "firstMs": 54.664333,
-        "loadMs": 953.0825000000001,
-        "profilesMs": 0.005735999999999999,
-        "verified": 211
-      },
-      "jsFit": {
-        "loadMs": 139.541792,
-        "firstMs": 75.04125000000005,
-        "profilesMs": 6.0022083333333285,
-        "allMs": 17.398666666666674,
-        "verified": 211
-      },
-      "jsClone": {
-        "loadMs": 141.044083,
-        "firstMs": 115.13591600000001,
-        "profilesMs": 35.659597,
-        "allMs": 80.13980533333331,
-        "verified": 211
-      }
-    },
-    {
-      "js": {
-        "loadMs": 146.708833,
-        "firstMs": 81.89108399999998,
-        "profilesMs": 6.294541666666684,
-        "allMs": 48.51219466666665,
-        "verified": 211
-      },
-      "rustFit": {
-        "allMs": 0.01977766666666667,
-        "firstMs": 51.775,
-        "loadMs": 919.477083,
-        "profilesMs": 0.0058193333333333335,
-        "verified": 211
-      },
-      "jsFit": {
-        "loadMs": 152.09483300000002,
-        "firstMs": 76.45237499999996,
-        "profilesMs": 5.685666666666672,
-        "allMs": 17.90847233333335,
-        "verified": 211
-      },
-      "jsClone": {
-        "loadMs": 141.542458,
-        "firstMs": 165.64583300000004,
-        "profilesMs": 30.714555333333312,
-        "allMs": 82.99241666666667,
-        "verified": 211
-      },
-      "rust": {
-        "allMs": 52.49886133333333,
-        "firstMs": 55.918375,
-        "loadMs": 842.8686250000001,
-        "profilesMs": 31.066958333333332,
-        "verified": 211
-      }
-    },
-    {
       "rustFit": {
         "allMs": 0.02006933333333333,
-        "firstMs": 54.620000000000005,
-        "loadMs": 884.234666,
-        "profilesMs": 0.005861000000000001,
-        "verified": 211
-      },
-      "jsFit": {
-        "loadMs": 142.849208,
-        "firstMs": 80.48733300000004,
-        "profilesMs": 5.553347333333325,
-        "allMs": 17.485471999999998,
-        "verified": 211
+        "firstMs": 51.891209,
+        "loadMs": 92.41704200000001,
+        "profilesMs": 0.006014000000000001,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "jsClone": {
-        "loadMs": 136.35062499999998,
-        "firstMs": 103.09112500000003,
-        "profilesMs": 28.358208333333362,
-        "allMs": 72.28390300000001,
+        "loadMs": 132.67425000000003,
+        "firstMs": 107.81629100000004,
+        "profilesMs": 27.638458333333347,
+        "allMs": 78.05466666666666,
         "verified": 211
+      },
+      "rustFitBefore": {
+        "allMs": 0.01981933333333333,
+        "firstMs": 56.735708,
+        "loadMs": 915.874375,
+        "profilesMs": 0.005972333333333334,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "rust": {
-        "allMs": 53.95033333333333,
-        "firstMs": 55.185834,
-        "loadMs": 892.804167,
-        "profilesMs": 32.24930533333333,
-        "verified": 211
+        "allMs": 65.641139,
+        "firstMs": 64.599209,
+        "loadMs": 101.87895900000001,
+        "profilesMs": 56.38429166666666,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "js": {
-        "loadMs": 145.952625,
-        "firstMs": 76.04200000000003,
-        "profilesMs": 6.966389000000011,
-        "allMs": 50.80722233333332,
+        "loadMs": 192.447167,
+        "firstMs": 90.02304099999998,
+        "profilesMs": 6.134055333333322,
+        "allMs": 50.63413866666667,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 55.094013999999994,
+        "firstMs": 58.07125,
+        "loadMs": 960.4795419999999,
+        "profilesMs": 31.555916666666665,
+        "verified": 211,
+        "verifiedBlobs": 211
+      }
+    },
+    {
+      "rustFit": {
+        "allMs": 0.019,
+        "firstMs": 52.937625000000004,
+        "loadMs": 98.922042,
+        "profilesMs": 0.005680666666666667,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsClone": {
+        "loadMs": 140.398208,
+        "firstMs": 115.06541599999997,
+        "profilesMs": 29.017597333333317,
+        "allMs": 77.00356966666668,
+        "verified": 211
+      },
+      "rustFitBefore": {
+        "allMs": 0.019291666666666665,
+        "firstMs": 53.758792,
+        "loadMs": 952.783959,
+        "profilesMs": 0.005722333333333334,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "rust": {
+        "allMs": 56.08079166666667,
+        "firstMs": 83.2695,
+        "loadMs": 118.56454099999999,
+        "profilesMs": 42.31947233333333,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "js": {
+        "loadMs": 142.635791,
+        "firstMs": 78.12570800000003,
+        "profilesMs": 6.291305666666669,
+        "allMs": 49.64618033333333,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 53.94297233333333,
+        "firstMs": 54.04625,
+        "loadMs": 1020.674708,
+        "profilesMs": 31.471346999999998,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsFit": {
+        "loadMs": 129.53825,
+        "firstMs": 74.64016700000002,
+        "profilesMs": 6.134875000000004,
+        "allMs": 18.935305666666675,
+        "verified": 211
+      }
+    },
+    {
+      "jsClone": {
+        "loadMs": 140.222084,
+        "firstMs": 111.11154199999999,
+        "profilesMs": 31.40706933333331,
+        "allMs": 76.747236,
+        "verified": 211
+      },
+      "rustFitBefore": {
+        "allMs": 0.0205,
+        "firstMs": 54.564417,
+        "loadMs": 899.940375,
+        "profilesMs": 0.005749999999999999,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "rust": {
+        "allMs": 62.329986,
+        "firstMs": 62.062833,
+        "loadMs": 129.436,
+        "profilesMs": 50.56944433333334,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "js": {
+        "loadMs": 148.752708,
+        "firstMs": 70.62466599999999,
+        "profilesMs": 6.008444666666662,
+        "allMs": 48.02286133333333,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 60.035902666666665,
+        "firstMs": 60.415749999999996,
+        "loadMs": 874.788709,
+        "profilesMs": 37.70290266666667,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsFit": {
+        "loadMs": 141.60079100000002,
+        "firstMs": 77.31020899999999,
+        "profilesMs": 5.77363866666667,
+        "allMs": 19.036624999999997,
+        "verified": 211
+      },
+      "rustFit": {
+        "allMs": 0.019389,
+        "firstMs": 53.687375,
+        "loadMs": 96.064958,
+        "profilesMs": 0.0058193333333333335,
+        "verified": 211,
+        "verifiedBlobs": 211
+      }
+    },
+    {
+      "rustFitBefore": {
+        "allMs": 0.07070833333333333,
+        "firstMs": 52.348625000000006,
+        "loadMs": 859.600833,
+        "profilesMs": 0.017958333333333333,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "rust": {
+        "allMs": 71.4715,
+        "firstMs": 55.894417000000004,
+        "loadMs": 102.960084,
+        "profilesMs": 32.47811133333333,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "js": {
+        "loadMs": 134.66712499999997,
+        "firstMs": 74.71825000000001,
+        "profilesMs": 5.785958333333326,
+        "allMs": 49.84879166666667,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 53.34040266666667,
+        "firstMs": 56.170542,
+        "loadMs": 921.3350409999999,
+        "profilesMs": 32.030833333333334,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsFit": {
+        "loadMs": 141.077333,
+        "firstMs": 69.32020799999998,
+        "profilesMs": 5.7687223333333195,
+        "allMs": 18.027680666666658,
+        "verified": 211
+      },
+      "rustFit": {
+        "allMs": 0.01968066666666667,
+        "firstMs": 51.335708000000004,
+        "loadMs": 93.14150000000001,
+        "profilesMs": 0.005735999999999999,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsClone": {
+        "loadMs": 168.72116599999998,
+        "firstMs": 127.58387499999998,
+        "profilesMs": 28.713972333333345,
+        "allMs": 84.79704166666666,
+        "verified": 211
+      }
+    },
+    {
+      "rust": {
+        "allMs": 53.21688866666667,
+        "firstMs": 61.326875,
+        "loadMs": 106.53758300000001,
+        "profilesMs": 32.576472333333335,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "js": {
+        "loadMs": 143.90445899999997,
+        "firstMs": 80.36058299999996,
+        "profilesMs": 8.32530566666668,
+        "allMs": 50.48472233333333,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 51.421708333333335,
+        "firstMs": 59.286041999999995,
+        "loadMs": 908.760583,
+        "profilesMs": 30.063083333333335,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsFit": {
+        "loadMs": 134.092916,
+        "firstMs": 76.42795799999999,
+        "profilesMs": 5.981027666666667,
+        "allMs": 18.025583333333316,
+        "verified": 211
+      },
+      "rustFit": {
+        "allMs": 0.01965266666666667,
+        "firstMs": 53.43725,
+        "loadMs": 97.03933400000001,
+        "profilesMs": 0.0059306666666666666,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsClone": {
+        "loadMs": 131.233958,
+        "firstMs": 113.41179199999999,
+        "profilesMs": 26.687222333333313,
+        "allMs": 76.656625,
+        "verified": 211
+      },
+      "rustFitBefore": {
+        "allMs": 0.01958333333333333,
+        "firstMs": 51.947,
+        "loadMs": 873.480542,
+        "profilesMs": 0.005763666666666667,
+        "verified": 211,
+        "verifiedBlobs": 211
+      }
+    },
+    {
+      "js": {
+        "loadMs": 147.56399999999996,
+        "firstMs": 79.95491600000003,
+        "profilesMs": 6.828041666666688,
+        "allMs": 50.13455566666668,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 51.125180666666665,
+        "firstMs": 56.656458,
+        "loadMs": 960.048792,
+        "profilesMs": 30.94223633333333,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsFit": {
+        "loadMs": 126.62108399999997,
+        "firstMs": 74.87975,
+        "profilesMs": 6.127583333333329,
+        "allMs": 17.50022199999999,
+        "verified": 211
+      },
+      "rustFit": {
+        "allMs": 0.019264,
+        "firstMs": 58.262208,
+        "loadMs": 96.874666,
+        "profilesMs": 0.005639000000000001,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsClone": {
+        "loadMs": 178.10325,
+        "firstMs": 123.77320800000001,
+        "profilesMs": 29.56029166666667,
+        "allMs": 78.66836133333334,
+        "verified": 211
+      },
+      "rustFitBefore": {
+        "allMs": 0.019527666666666665,
+        "firstMs": 51.594875,
+        "loadMs": 908.704917,
+        "profilesMs": 0.005916666666666667,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "rust": {
+        "allMs": 53.61070833333333,
+        "firstMs": 58.896208,
+        "loadMs": 95.616417,
+        "profilesMs": 31.108153,
+        "verified": 211,
+        "verifiedBlobs": 211
+      }
+    },
+    {
+      "rustBefore": {
+        "allMs": 51.26870833333333,
+        "firstMs": 55.556416999999996,
+        "loadMs": 922.1781249999999,
+        "profilesMs": 31.260388666666667,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsFit": {
+        "loadMs": 134.805958,
+        "firstMs": 72.077291,
+        "profilesMs": 5.440999999999993,
+        "allMs": 18.066528000000005,
+        "verified": 211
+      },
+      "rustFit": {
+        "allMs": 0.026236,
+        "firstMs": 56.066708,
+        "loadMs": 95.632625,
+        "profilesMs": 0.0059306666666666666,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsClone": {
+        "loadMs": 134.421083,
+        "firstMs": 115.063916,
+        "profilesMs": 28.814472333333317,
+        "allMs": 76.8092916666667,
+        "verified": 211
+      },
+      "rustFitBefore": {
+        "allMs": 0.020041666666666666,
+        "firstMs": 54.585208,
+        "loadMs": 911.609291,
+        "profilesMs": 0.006013666666666666,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "rust": {
+        "allMs": 53.936625,
+        "firstMs": 55.425084,
+        "loadMs": 99.654833,
+        "profilesMs": 32.577125,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "js": {
+        "loadMs": 136.03891700000003,
+        "firstMs": 71.655667,
+        "profilesMs": 6.374124999999992,
+        "allMs": 48.23536099999999,
         "verified": 211
       }
     },
     {
       "jsFit": {
-        "loadMs": 134.988125,
-        "firstMs": 74.744167,
-        "profilesMs": 5.3264306666666625,
-        "allMs": 16.889305666666683,
-        "verified": 211
-      },
-      "jsClone": {
-        "loadMs": 128.180958,
-        "firstMs": 104.97174999999999,
-        "profilesMs": 28.572027666666674,
-        "allMs": 77.72837500000003,
-        "verified": 211
-      },
-      "rust": {
-        "allMs": 53.49043033333333,
-        "firstMs": 55.708375,
-        "loadMs": 893.2337500000001,
-        "profilesMs": 31.557472,
-        "verified": 211
-      },
-      "js": {
-        "loadMs": 134.890125,
-        "firstMs": 76.59583299999997,
-        "profilesMs": 5.962666666666678,
-        "allMs": 50.539152666666645,
+        "loadMs": 168.149334,
+        "firstMs": 74.89083299999999,
+        "profilesMs": 5.4429306666666735,
+        "allMs": 17.35291666666666,
         "verified": 211
       },
       "rustFit": {
-        "allMs": 0.0195,
-        "firstMs": 52.158416,
-        "loadMs": 898.834834,
-        "profilesMs": 0.005902999999999999,
+        "allMs": 0.019666666666666666,
+        "firstMs": 57.232875,
+        "loadMs": 109.107375,
+        "profilesMs": 0.005791666666666666,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsClone": {
+        "loadMs": 135.82575000000003,
+        "firstMs": 113.33495900000003,
+        "profilesMs": 32.71897233333334,
+        "allMs": 74.99112499999997,
+        "verified": 211
+      },
+      "rustFitBefore": {
+        "allMs": 0.022152666666666668,
+        "firstMs": 52.545,
+        "loadMs": 964.448583,
+        "profilesMs": 0.006083333333333333,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "rust": {
+        "allMs": 54.867097,
+        "firstMs": 55.009333,
+        "loadMs": 96.599459,
+        "profilesMs": 31.836680666666666,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "js": {
+        "loadMs": 146.26425000000003,
+        "firstMs": 78.33908300000002,
+        "profilesMs": 7.235722333333324,
+        "allMs": 50.25466666666667,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 55.682930666666664,
+        "firstMs": 54.700958,
+        "loadMs": 889.694667,
+        "profilesMs": 36.43509733333333,
+        "verified": 211,
+        "verifiedBlobs": 211
+      }
+    },
+    {
+      "rustFit": {
+        "allMs": 0.019291666666666665,
+        "firstMs": 54.944916000000006,
+        "loadMs": 93.599125,
+        "profilesMs": 0.005985999999999999,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsClone": {
+        "loadMs": 133.35099999999997,
+        "firstMs": 112.621375,
+        "profilesMs": 27.77851366666664,
+        "allMs": 78.85288866666663,
+        "verified": 211
+      },
+      "rustFitBefore": {
+        "allMs": 0.08201399999999999,
+        "firstMs": 51.060083999999996,
+        "loadMs": 918.05675,
+        "profilesMs": 0.006319666666666667,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "rust": {
+        "allMs": 53.70011133333333,
+        "firstMs": 55.206375,
+        "loadMs": 108.939791,
+        "profilesMs": 32.43475,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "js": {
+        "loadMs": 144.13404100000002,
+        "firstMs": 75.66983299999998,
+        "profilesMs": 6.701277666666651,
+        "allMs": 53.490999999999985,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 60.52136099999999,
+        "firstMs": 57.733667000000004,
+        "loadMs": 930.789083,
+        "profilesMs": 32.84995833333333,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsFit": {
+        "loadMs": 132.96824999999998,
+        "firstMs": 72.80008400000003,
+        "profilesMs": 8.517277666666681,
+        "allMs": 21.896930666666645,
         "verified": 211
       }
     },
     {
       "jsClone": {
-        "loadMs": 136.18204199999997,
-        "firstMs": 120.04137500000002,
-        "profilesMs": 27.672888666666683,
-        "allMs": 77.51493033333331,
+        "loadMs": 137.18475,
+        "firstMs": 109.41037500000004,
+        "profilesMs": 29.060249999999996,
+        "allMs": 80.78286133333332,
         "verified": 211
+      },
+      "rustFitBefore": {
+        "allMs": 0.01968066666666667,
+        "firstMs": 53.146625,
+        "loadMs": 950.487375,
+        "profilesMs": 0.005833333333333333,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "rust": {
-        "allMs": 52.16263866666667,
-        "firstMs": 57.091792000000005,
-        "loadMs": 877.4267500000001,
-        "profilesMs": 31.622583333333335,
-        "verified": 211
+        "allMs": 53.27729166666668,
+        "firstMs": 55.316292000000004,
+        "loadMs": 95.624292,
+        "profilesMs": 32.28390266666666,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "js": {
-        "loadMs": 133.35312500000003,
-        "firstMs": 67.491875,
-        "profilesMs": 6.297110999999991,
-        "allMs": 48.55318066666666,
+        "loadMs": 139.465084,
+        "firstMs": 75.01387500000004,
+        "profilesMs": 6.336374999999994,
+        "allMs": 47.27783333333334,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 66.39933333333333,
+        "firstMs": 54.967875,
+        "loadMs": 893.109708,
+        "profilesMs": 31.669597333333332,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsFit": {
+        "loadMs": 131.2475,
+        "firstMs": 66.18033300000002,
+        "profilesMs": 5.710583333333337,
+        "allMs": 17.10488866666668,
         "verified": 211
       },
       "rustFit": {
-        "allMs": 0.019722,
-        "firstMs": 53.240417,
-        "loadMs": 914.9625420000001,
-        "profilesMs": 0.0059303333333333335,
+        "allMs": 0.01947233333333333,
+        "firstMs": 51.672625,
+        "loadMs": 95.6215,
+        "profilesMs": 0.005972333333333334,
+        "verified": 211,
+        "verifiedBlobs": 211
+      }
+    },
+    {
+      "rustFitBefore": {
+        "allMs": 0.020069666666666666,
+        "firstMs": 52.358292,
+        "loadMs": 855.4141669999999,
+        "profilesMs": 0.006389,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "rust": {
+        "allMs": 53.601472333333334,
+        "firstMs": 55.793915999999996,
+        "loadMs": 95.708208,
+        "profilesMs": 31.158777999999998,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "js": {
+        "loadMs": 141.60920799999997,
+        "firstMs": 70.481875,
+        "profilesMs": 6.537583333333335,
+        "allMs": 50.01033333333336,
         "verified": 211
       },
+      "rustBefore": {
+        "allMs": 50.92806933333333,
+        "firstMs": 52.5835,
+        "loadMs": 965.455583,
+        "profilesMs": 30.324333333333332,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
       "jsFit": {
-        "loadMs": 144.352,
-        "firstMs": 79.66874999999999,
-        "profilesMs": 5.564222333333324,
-        "allMs": 21.291152666666658,
+        "loadMs": 136.61945800000004,
+        "firstMs": 69.15779199999997,
+        "profilesMs": 6.7925140000000015,
+        "allMs": 23.69829166666665,
+        "verified": 211
+      },
+      "rustFit": {
+        "allMs": 0.018986333333333334,
+        "firstMs": 49.693042,
+        "loadMs": 106.746917,
+        "profilesMs": 0.005652666666666667,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsClone": {
+        "loadMs": 134.8485,
+        "firstMs": 113.37975,
+        "profilesMs": 27.804861,
+        "allMs": 78.61919466666666,
         "verified": 211
       }
     },
     {
       "rust": {
-        "allMs": 50.18602766666667,
-        "firstMs": 54.781542,
-        "loadMs": 884.911083,
-        "profilesMs": 30.863277666666665,
-        "verified": 211
+        "allMs": 52.06790266666667,
+        "firstMs": 55.549833,
+        "loadMs": 92.697958,
+        "profilesMs": 31.614430666666664,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "js": {
-        "loadMs": 133.55745800000003,
-        "firstMs": 76.09670800000004,
-        "profilesMs": 5.733152666666683,
-        "allMs": 50.232347000000004,
+        "loadMs": 127.40349999999998,
+        "firstMs": 68.59020900000002,
+        "profilesMs": 5.501347333333324,
+        "allMs": 48.404360999999994,
+        "verified": 211
+      },
+      "rustBefore": {
+        "allMs": 67.44079166666667,
+        "firstMs": 56.695625,
+        "loadMs": 895.6750420000001,
+        "profilesMs": 42.47241666666667,
+        "verified": 211,
+        "verifiedBlobs": 211
+      },
+      "jsFit": {
+        "loadMs": 177.38529200000002,
+        "firstMs": 90.79166700000002,
+        "profilesMs": 5.7618333333333185,
+        "allMs": 20.38205533333333,
         "verified": 211
       },
       "rustFit": {
-        "allMs": 0.020264,
-        "firstMs": 51.143583,
-        "loadMs": 901.136666,
-        "profilesMs": 0.005902666666666667,
-        "verified": 211
-      },
-      "jsFit": {
-        "loadMs": 168.55987499999998,
-        "firstMs": 96.15437499999996,
-        "profilesMs": 8.267208333333352,
-        "allMs": 21.13248599999997,
-        "verified": 211
+        "allMs": 0.054375,
+        "firstMs": 78.727833,
+        "loadMs": 127.505166,
+        "profilesMs": 0.005972333333333334,
+        "verified": 211,
+        "verifiedBlobs": 211
       },
       "jsClone": {
-        "loadMs": 159.68254100000001,
-        "firstMs": 125.3675,
-        "profilesMs": 26.780694333333333,
-        "allMs": 79.81187500000003,
+        "loadMs": 130.74695800000003,
+        "firstMs": 103.06758300000001,
+        "profilesMs": 28.49683333333333,
+        "allMs": 71.59481966666665,
         "verified": 211
+      },
+      "rustFitBefore": {
+        "allMs": 0.02005566666666667,
+        "firstMs": 51.990792,
+        "loadMs": 1517.0967090000001,
+        "profilesMs": 0.005972333333333334,
+        "verified": 211,
+        "verifiedBlobs": 211
       }
     }
   ],
   "medians": {
     "rust": {
-      "loadMs": 889.8095625,
-      "firstMs": 55.81337499999999,
-      "profilesMs": 31.649131833333335,
-      "allMs": 52.99464583333333
+      "loadMs": 98.127146,
+      "firstMs": 55.8441665,
+      "profilesMs": 32.52729183333334,
+      "allMs": 54.401861
     },
     "js": {
-      "loadMs": 136.5558545,
-      "firstMs": 75.87891650000003,
-      "profilesMs": 6.1286041666666815,
-      "allMs": 50.10525683333333
+      "loadMs": 143.270125,
+      "firstMs": 74.86606250000003,
+      "profilesMs": 6.435562500000003,
+      "allMs": 50.07244450000002
     },
-    "rustFit": {
-      "loadMs": 904.933354,
-      "firstMs": 53.930208500000006,
-      "profilesMs": 0.005902833333333333,
-      "allMs": 0.019861000000000004
+    "rustBefore": {
+      "loadMs": 915.047812,
+      "firstMs": 55.8634795,
+      "profilesMs": 31.612757,
+      "allMs": 53.6416875
     },
     "jsFit": {
-      "loadMs": 141.264396,
-      "firstMs": 75.7468125,
-      "profilesMs": 5.628590333333335,
-      "allMs": 17.442069333333336
+      "loadMs": 136.32549950000003,
+      "firstMs": 74.75995850000001,
+      "profilesMs": 5.7711804999999945,
+      "allMs": 18.1934585
+    },
+    "rustFit": {
+      "loadMs": 96.469812,
+      "firstMs": 54.316145500000005,
+      "profilesMs": 0.0058751666666666666,
+      "allMs": 0.019659666666666666
     },
     "jsClone": {
-      "loadMs": 141.2932705,
-      "firstMs": 113.74408299999999,
-      "profilesMs": 28.465118000000018,
-      "allMs": 78.42224300000001
+      "loadMs": 135.6845,
+      "firstMs": 113.35735450000001,
+      "profilesMs": 28.76422233333333,
+      "allMs": 78.33693066666666
+    },
+    "rustFitBefore": {
+      "loadMs": 913.741833,
+      "firstMs": 52.8458125,
+      "profilesMs": 0.005972333333333334,
+      "allMs": 0.019930499999999997
     }
   }
 }

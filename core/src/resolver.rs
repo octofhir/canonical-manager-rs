@@ -1,5 +1,8 @@
 //! Canonical URL resolution
 
+mod shared;
+pub use shared::ResolutionCache;
+
 use crate::domain::{
     CanonicalWithVersion, PackageInfo, PackageVersion, ResourceIndex, ResourceMetadata,
     looks_like_version,

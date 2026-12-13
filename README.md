@@ -343,6 +343,38 @@ manager.load_from_directory(Path::new("/path/to/package"), Some("my.package@1.0.
 manager.load_resources_from_directory(Path::new("/path/to/resources"), "my.namespace").await?;
 ```
 
+### Share parsed resources across repeated lookups
+
+Build from this checkout for the optional in-memory cache. Keep one cache
+alive across reads of the same working set. The first lookup calls
+`manager.resolve` and subsequent hits return an `Arc<ResolvedResource>`
+without SQLite queries, file reads or JSON decoding.
+
+```rust
+use octofhir_canonical_manager::{CanonicalManager, Result};
+
+async fn validate_batch(manager: &CanonicalManager, urls: &[String]) -> Result<()> {
+    let cache = manager.resolution_cache(256);
+    for url in urls {
+        let hit = cache.resolve(url).await?;
+        println!("{}", hit.resource.resource_type);
+    }
+    Ok(())
+}
+```
+
+Each cache has its own least-recently-used limit in entries. Capacity zero
+disables caching. Account for the size of parsed resources and any returned
+handles your code retains. The key includes the entire URL and version pin.
+Concurrent misses for a resident key share a single load. Failed loads are
+retried on the next request.
+
+Manager index invalidation retires old entries on the next read. After direct
+storage writes or changes from another process, call
+`manager.invalidate_indexes()` before reading again. Previously returned
+handles keep their original data. Use the regular `manager.resolve` for
+independently owned results or to read through storage on every call.
+
 ### Resolve a logical FHIR ID
 
 When a reference gives you `StructureDefinition/Patient`, choose the package

@@ -25,26 +25,18 @@ use url::Url;
 ///
 /// ```rust,no_run
 /// use octofhir_canonical_core::resolver::CanonicalResolver;
-/// use octofhir_canonical_core::sqlite_storage::SqliteStorage;
-/// use octofhir_canonical_core::config::StorageConfig;
+/// use octofhir_canonical_core::SearchStorage;
 /// use std::sync::Arc;
-/// use std::path::PathBuf;
 ///
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let config = StorageConfig {
-///     cache_dir: PathBuf::from("/tmp/cache"),
-///     packages_dir: PathBuf::from("/tmp/packages"),
-///     max_cache_size: "1GB".to_string(),
-///     connection_pool_size: 4,
-///     fhir_cache_compat: false,
-/// };
-/// let storage = Arc::new(SqliteStorage::new(config).await?);
-/// let resolver = CanonicalResolver::new(storage).await;
+/// async fn example(
+///     storage: Arc<dyn SearchStorage + Send + Sync>,
+/// ) -> Result<(), Box<dyn std::error::Error>> {
+///     let resolver = CanonicalResolver::new(storage).await;
 ///
-/// let resolved = resolver.resolve("http://hl7.org/fhir/Patient").await?;
-/// println!("Resolved to: {}", resolved.canonical_url);
-/// # Ok(())
-/// # }
+///     let resolved = resolver.resolve("http://hl7.org/fhir/StructureDefinition/Patient").await?;
+///     println!("Resolved to: {}", resolved.canonical_url);
+///     Ok(())
+/// }
 /// ```
 pub struct CanonicalResolver {
     storage: Arc<dyn SearchStorage + Send + Sync>,
@@ -182,23 +174,12 @@ impl CanonicalResolver {
     ///
     /// ```rust,no_run
     /// use octofhir_canonical_core::resolver::CanonicalResolver;
-    /// use octofhir_canonical_core::sqlite_storage::SqliteStorage;
-    /// use octofhir_canonical_core::config::StorageConfig;
+    /// use octofhir_canonical_core::SearchStorage;
     /// use std::sync::Arc;
-    /// use std::path::PathBuf;
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let config = StorageConfig {
-    ///     cache_dir: PathBuf::from("/tmp/cache"),
-    ///     packages_dir: PathBuf::from("/tmp/packages"),
-    ///     max_cache_size: "1GB".to_string(),
-    ///     connection_pool_size: 4,
-    ///     fhir_cache_compat: false,
-    /// };
-    /// let storage = Arc::new(SqliteStorage::new(config).await?);
-    /// let resolver = CanonicalResolver::new(storage);
-    /// # Ok(())
-    /// # }
+    /// async fn resolver(storage: Arc<dyn SearchStorage + Send + Sync>) -> CanonicalResolver {
+    ///     CanonicalResolver::new(storage).await
+    /// }
     /// ```
     pub async fn new(storage: Arc<dyn SearchStorage + Send + Sync>) -> Self {
         Self::with_config(storage, ResolutionConfig::default()).await
@@ -215,30 +196,18 @@ impl CanonicalResolver {
     ///
     /// ```rust,no_run
     /// use octofhir_canonical_core::resolver::{CanonicalResolver, ResolutionConfig, VersionPreference};
-    /// use octofhir_canonical_core::sqlite_storage::SqliteStorage;
-    /// use octofhir_canonical_core::config::StorageConfig;
+    /// use octofhir_canonical_core::SearchStorage;
     /// use std::sync::Arc;
-    /// use std::path::PathBuf;
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let storage_config = StorageConfig {
-    ///     cache_dir: PathBuf::from("/tmp/cache"),
-    ///     packages_dir: PathBuf::from("/tmp/packages"),
-    ///     max_cache_size: "1GB".to_string(),
-    ///     connection_pool_size: 4,
-    ///     fhir_cache_compat: false,
-    /// };
-    /// let storage = Arc::new(SqliteStorage::new(storage_config).await?);
+    /// async fn resolver(storage: Arc<dyn SearchStorage + Send + Sync>) -> CanonicalResolver {
+    ///     let config = ResolutionConfig {
+    ///         version_preference: VersionPreference::Latest,
+    ///         enable_fuzzy_matching: false,
+    ///         ..Default::default()
+    ///     };
     ///
-    /// let config = ResolutionConfig {
-    ///     version_preference: VersionPreference::Latest,
-    ///     enable_fuzzy_matching: false,
-    ///     ..Default::default()
-    /// };
-    ///
-    /// let resolver = CanonicalResolver::with_config(storage, config);
-    /// # Ok(())
-    /// # }
+    ///     CanonicalResolver::with_config(storage, config).await
+    /// }
     /// ```
     pub async fn with_config(
         storage: Arc<dyn SearchStorage + Send + Sync>,

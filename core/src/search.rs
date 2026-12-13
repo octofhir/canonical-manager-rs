@@ -25,33 +25,24 @@ use tracing::{debug, info};
 ///
 /// ```rust,no_run
 /// use octofhir_canonical_core::search::{SearchEngine, SearchQuery};
-/// use octofhir_canonical_core::sqlite_storage::SqliteStorage;
-/// use octofhir_canonical_core::config::StorageConfig;
+/// use octofhir_canonical_core::SearchStorage;
 /// use std::sync::Arc;
-/// use std::path::PathBuf;
 ///
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let config = StorageConfig {
-///     cache_dir: PathBuf::from("/tmp/cache"),
-///     
-///     packages_dir: PathBuf::from("/tmp/packages"),
-///     max_cache_size: "1GB".to_string(),
-///     connection_pool_size: 4,
-///     fhir_cache_compat: false,
-/// };
-/// let storage = Arc::new(SqliteStorage::new(config).await?);
-/// let engine = SearchEngine::new(storage);
+/// async fn example(
+///     storage: Arc<dyn SearchStorage + Send + Sync>,
+/// ) -> Result<(), Box<dyn std::error::Error>> {
+///     let engine = SearchEngine::new(storage);
 ///
-/// let query = SearchQuery {
-///     text: Some("Patient".to_string()),
-///     resource_types: vec!["Patient".to_string()],
-///     ..Default::default()
-/// };
+///     let query = SearchQuery {
+///         text: Some("Patient".to_string()),
+///         resource_types: vec!["Patient".to_string()],
+///         ..Default::default()
+///     };
 ///
-/// let results = engine.search(&query).await?;
-/// println!("Found {} resources", results.total_count);
-/// # Ok(())
-/// # }
+///     let results = engine.search(&query).await?;
+///     println!("Found {} resources", results.total_count);
+///     Ok(())
+/// }
 /// ```
 pub struct SearchEngine {
     storage: Arc<dyn SearchStorage + Send + Sync>,
@@ -150,31 +141,21 @@ pub struct SearchFacets {
 ///
 /// ```rust,no_run
 /// use octofhir_canonical_core::search::SearchQueryBuilder;
-/// use octofhir_canonical_core::sqlite_storage::SqliteStorage;
-/// use octofhir_canonical_core::config::StorageConfig;
+/// use octofhir_canonical_core::SearchStorage;
 /// use std::sync::Arc;
-/// use std::path::PathBuf;
 ///
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let config = StorageConfig {
-///     cache_dir: PathBuf::from("/tmp/cache"),
-///     
-///     packages_dir: PathBuf::from("/tmp/packages"),
-///     max_cache_size: "1GB".to_string(),
-///     connection_pool_size: 4,
-///     fhir_cache_compat: false,
-/// };
-/// let storage = Arc::new(SqliteStorage::new(config).await?);
-///
-/// let results = SearchQueryBuilder::new(storage)
-///     .text("Patient")
-///     .resource_type("Patient")
-///     .package("hl7.fhir.us.core")
-///     .limit(10)
-///     .execute()
-///     .await?;
-/// # Ok(())
-/// # }
+/// async fn example(
+///     storage: Arc<dyn SearchStorage + Send + Sync>,
+/// ) -> Result<(), Box<dyn std::error::Error>> {
+///     let results = SearchQueryBuilder::new(storage)
+///         .text("Patient")
+///         .resource_type("Patient")
+///         .package("hl7.fhir.us.core")
+///         .limit(10)
+///         .execute()
+///         .await?;
+///     Ok(())
+/// }
 /// ```
 pub struct SearchQueryBuilder {
     storage: Arc<dyn SearchStorage + Send + Sync>,
@@ -645,24 +626,12 @@ impl SearchEngine {
     ///
     /// ```rust,no_run
     /// use octofhir_canonical_core::search::SearchEngine;
-    /// use octofhir_canonical_core::sqlite_storage::SqliteStorage;
-    /// use octofhir_canonical_core::config::StorageConfig;
+    /// use octofhir_canonical_core::SearchStorage;
     /// use std::sync::Arc;
-    /// use std::path::PathBuf;
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let config = StorageConfig {
-    ///     cache_dir: PathBuf::from("/tmp/cache"),
-    ///     
-    ///     packages_dir: PathBuf::from("/tmp/packages"),
-    ///     max_cache_size: "1GB".to_string(),
-    ///     connection_pool_size: 4,
-    ///     fhir_cache_compat: false,
-    /// };
-    /// let storage = Arc::new(SqliteStorage::new(config).await?);
-    /// let engine = SearchEngine::new(storage);
-    /// # Ok(())
-    /// # }
+    /// fn engine(storage: Arc<dyn SearchStorage + Send + Sync>) -> SearchEngine {
+    ///     SearchEngine::new(storage)
+    /// }
     /// ```
     pub fn new(storage: Arc<dyn SearchStorage + Send + Sync>) -> Self {
         Self {
@@ -1246,24 +1215,12 @@ impl SearchQueryBuilder {
     ///
     /// ```rust,no_run
     /// use octofhir_canonical_core::search::SearchQueryBuilder;
-    /// use octofhir_canonical_core::sqlite_storage::SqliteStorage;
-    /// use octofhir_canonical_core::config::StorageConfig;
+    /// use octofhir_canonical_core::SearchStorage;
     /// use std::sync::Arc;
-    /// use std::path::PathBuf;
     ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let config = StorageConfig {
-    ///     cache_dir: PathBuf::from("/tmp/cache"),
-    ///     
-    ///     packages_dir: PathBuf::from("/tmp/packages"),
-    ///     max_cache_size: "1GB".to_string(),
-    ///     connection_pool_size: 4,
-    ///     fhir_cache_compat: false,
-    /// };
-    /// let storage = Arc::new(SqliteStorage::new(config).await?);
-    /// let builder = SearchQueryBuilder::new(storage);
-    /// # Ok(())
-    /// # }
+    /// fn builder(storage: Arc<dyn SearchStorage + Send + Sync>) -> SearchQueryBuilder {
+    ///     SearchQueryBuilder::new(storage)
+    /// }
     /// ```
     pub fn new(storage: Arc<dyn SearchStorage + Send + Sync>) -> Self {
         Self {
@@ -1444,32 +1401,23 @@ impl SearchQueryBuilder {
     /// # Example
     ///
     /// ```rust,no_run
-    /// # use octofhir_canonical_core::search::SearchQueryBuilder;
-    /// # use octofhir_canonical_core::sqlite_storage::SqliteStorage;
-    /// # use octofhir_canonical_core::config::StorageConfig;
-    /// # use std::sync::Arc;
-    /// # use std::path::PathBuf;
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let config = StorageConfig {
-    ///     cache_dir: PathBuf::from("/tmp/cache"),
-    ///     
-    ///     packages_dir: PathBuf::from("/tmp/packages"),
-    ///     max_cache_size: "1GB".to_string(),
-    ///     connection_pool_size: 4,
-    ///     fhir_cache_compat: false,
-    /// };
-    /// let storage = Arc::new(SqliteStorage::new(config).await?);
+    /// use octofhir_canonical_core::search::SearchQueryBuilder;
+    /// use octofhir_canonical_core::SearchStorage;
+    /// use std::sync::Arc;
     ///
-    /// let results = SearchQueryBuilder::new(storage)
-    ///     .text("Patient")
-    ///     .resource_type("Patient")
-    ///     .limit(10)
-    ///     .execute()
-    ///     .await?;
+    /// async fn example(
+    ///     storage: Arc<dyn SearchStorage + Send + Sync>,
+    /// ) -> Result<(), Box<dyn std::error::Error>> {
+    ///     let results = SearchQueryBuilder::new(storage)
+    ///         .text("Patient")
+    ///         .resource_type("Patient")
+    ///         .limit(10)
+    ///         .execute()
+    ///         .await?;
     ///
-    /// println!("Found {} results", results.total_count);
-    /// # Ok(())
-    /// # }
+    ///     println!("Found {} results", results.total_count);
+    ///     Ok(())
+    /// }
     /// ```
     #[tracing::instrument(name = "search.builder.execute", skip(self))]
     pub async fn execute(self) -> Result<SearchResult> {

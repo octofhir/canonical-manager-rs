@@ -114,7 +114,7 @@ jobs:
       - name: Check minimal and SQLite-only modes
         run: |
           cargo check --locked --lib --no-default-features
-          cargo check --locked -p octofhir-canonical-core --no-default-features
+          cargo test --locked -p octofhir-canonical-core --no-default-features
           cargo test --locked -p octofhir-canonical-core --no-default-features --features sqlite
           cargo clippy --locked -p octofhir-canonical-core --no-default-features --all-targets -- -D warnings
           cargo check --locked --no-default-features --features sqlite

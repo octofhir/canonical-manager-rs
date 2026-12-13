@@ -55,11 +55,14 @@
 //!
 //! ## Quick Start (With SQLite)
 //!
-//! **Requires enabling the `sqlite` feature explicitly.**
+//! Enable `sqlite` for storage and `http` to install from a registry.
 //!
 //! ```rust,no_run
 //! use octofhir_canonical_core::CanonicalManager;
 //!
+//! # #[cfg(not(feature = "sqlite"))]
+//! # fn main() {}
+//! # #[cfg(feature = "sqlite")]
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Create manager with default configuration and SQLite storage
@@ -2572,10 +2575,8 @@ impl CanonicalManager {
     /// # Example
     ///
     /// ```rust,no_run
-    /// # use octofhir_canonical_core::{CanonicalManager, FcmConfig};
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// # let config = FcmConfig::default();
-    /// # let manager = CanonicalManager::new(config).await?;
+    /// # use octofhir_canonical_core::CanonicalManager;
+    /// # async fn example(manager: &CanonicalManager) -> Result<(), Box<dyn std::error::Error>> {
     /// // Resolve Patient resource for FHIR R4 (4.0.1)
     /// let resource = manager.resolve_with_fhir_version(
     ///     "http://hl7.org/fhir/StructureDefinition/Patient",

@@ -1,0 +1,61 @@
+name: US Core benchmark on Linux
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # baseline.sh reads the earlier revision via git archive.
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.16.0'
+          package-manager-cache: false
+      - name: Verify and extract US Core 7.0.0
+        run: |
+          mkdir -p target/us-core/download
+          cd target/us-core/download
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            https://packages.fhir.org/hl7.fhir.us.core/7.0.0 -o us-core.tgz
+          echo 'f47243e558b0a91104a2f80d4269d974d89862227e62ca2068f5bc4cba625737  us-core.tgz' | sha256sum --check
+          tar -xzf us-core.tgz package
+      - name: Build the two Rust workers and install locked JS dependencies
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          sh benches/us-core/baseline.sh &
+          baseline=$!
+          sh benches/us-core/prepare.sh
+          wait "$baseline"
+      - name: Compare seven modes on the same runner
+        env:
+          COMPARE_BASELINE: '1'
+          ROUNDS: '14'
+          PASSES: '3'
+        run: |
+          node benches/us-core/run.mjs target/us-core/download/package
+          {
+            echo '### US Core 7.0.0 on Linux'
+            echo 'Medians in milliseconds for one complete pass across 14 rounds.'
+            echo
+            echo '| Worker | Load | First 211 URLs | Warm 63 profiles | Warm 211 URLs |'
+            echo '| --- | ---: | ---: | ---: | ---: |'
+            jq -r '.medians | to_entries[] |
+              [.key, .value.loadMs, .value.firstMs, .value.profilesMs, .value.allMs] |
+              "| " + (map(tostring) | join(" | ")) + " |"' target/us-core/results.json
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: us-core-linux
+          path: target/us-core/results.json
+          if-no-files-found: error
+          retention-days: 14

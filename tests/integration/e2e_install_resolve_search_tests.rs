@@ -11,6 +11,53 @@ use octofhir_canonical_manager::{
 use crate::common::{create_test_registry_with_packages, setup_test_env};
 
 #[tokio::test]
+async fn a_missing_transitive_pin_stops_the_plan_before_any_download() {
+    use octofhir_canonical_manager::PackageSpec;
+    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    for (name, version, dependencies) in [
+        ("test.ig", "1.0.0", json!({"test.profiles": "2.0.0"})),
+        ("test.profiles", "2.0.0", json!({"test.core": "4.0.1"})),
+        ("test.core", "4.0.2", json!({})),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "name": name, "version": version, "dependencies": dependencies,
+                "dist": {"tarball": format!("{}/package.tgz", server.uri())}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(path("/package.tgz"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let temp = setup_test_env();
+    let mut config = crate::common::test_helpers::create_test_config(temp.path());
+    config.registry.url = server.uri();
+    config.registry.fallbacks.clear();
+    let manager = CanonicalManager::new(config).await.unwrap();
+    let error = manager
+        .install_packages_parallel(vec![PackageSpec {
+            name: "test.ig".into(),
+            version: "1.0.0".into(),
+            priority: 1,
+            url: None,
+        }])
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("test.core@4.0.1"), "{error}");
+    assert!(manager.list_packages().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn install_then_resolve_then_search_roundtrips() {
     if crate::common::test_helpers::should_skip_net() {
         eprintln!("skipping net-bound test");

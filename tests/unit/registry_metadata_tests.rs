@@ -83,6 +83,109 @@ async fn metadata_comes_from_a_fallback_when_the_primary_lacks_the_package() {
     assert_eq!(found.name, "hl7.fhir.r6.core");
 }
 
+fn versions(name: &str, server: &MockServer, releases: &[&str]) -> serde_json::Value {
+    let mut body = json!({"name": name, "dist-tags": {"latest": releases[0]}, "versions": {}});
+    for release in releases {
+        body["versions"][release] = json!({
+            "name": name, "version": release,
+            "dist": { "tarball": format!("{}/{name}-{release}.tgz", server.uri()) }
+        });
+    }
+    body
+}
+
+#[tokio::test]
+async fn a_missing_pin_uses_the_fallback_instead_of_a_newer_compatible_release() {
+    let primary = MockServer::start().await;
+    let fallback = MockServer::start().await;
+    let name = "test.ig";
+    for (server, version) in [(&primary, "1.2.0"), (&fallback, "1.0.0")] {
+        Mock::given(method("GET"))
+            .and(path("/test.ig"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(versions(
+                name,
+                server,
+                &[version],
+            )))
+            .mount(server)
+            .await;
+    }
+    let (client, _cache) = client(primary.uri(), vec![fallback.uri()]).await;
+    let pinned = client.get_package_metadata(name, "1.0.0").await.unwrap();
+    assert_eq!(pinned.version, "1.0.0");
+    let ranged = client.get_package_metadata(name, "^1.0.0").await.unwrap();
+    assert_eq!(ranged.version, "1.2.0");
+}
+
+#[tokio::test]
+async fn a_pin_cannot_redirect_to_another_release_through_inconsistent_metadata() {
+    let server = MockServer::start().await;
+    let name = "test.ig";
+    let mut body = versions(name, &server, &["1.2.0", "1.0.0"]);
+    body["versions"]["1.0.0"]["version"] = json!("1.2.0");
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    let (client, _cache) = client(server.uri(), vec![]).await;
+    let error = client
+        .get_package_metadata(name, "1.0.0")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("test.ig@1.0.0"), "{error}");
+    assert!(error.contains("test.ig@1.2.0"), "{error}");
+}
+
+#[tokio::test]
+async fn exact_ballots_and_tagged_or_ranged_releases_keep_registry_keys() {
+    let server = MockServer::start().await;
+    let name = "test.ig";
+    let body = versions(name, &server, &["6.0.0", "6.0.0-ballot5", "v6.1.0"]);
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    let (client, _cache) = client(server.uri(), vec![]).await;
+    assert!(
+        client
+            .get_package_metadata(name, "6.0.0-ballot4")
+            .await
+            .is_err()
+    );
+    for (selector, expected) in [
+        ("6.0.0-ballot5", "6.0.0-ballot5"),
+        ("latest", "6.0.0"),
+        ("^6.0.0", "v6.1.0"),
+    ] {
+        let found = client.get_package_metadata(name, selector).await.unwrap();
+        assert_eq!(found.version, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_single_version_response_preserves_dependencies_and_rejects_a_different_pin() {
+    let server = MockServer::start().await;
+    let name = "test.ig";
+    let body = json!({
+        "name": name, "version": "2.1.0", "fhirVersion": "4.0.1",
+        "dependencies": {"hl7.fhir.r4.core": "4.0.1"},
+        "dist": {"tarball": format!("{}/ig.tgz", server.uri())}
+    });
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    let (client, _cache) = client(server.uri(), vec![]).await;
+    for selector in ["2.1.0", "latest", "^2.0.0"] {
+        let found = client.get_package_metadata(name, selector).await.unwrap();
+        assert_eq!(found.version, "2.1.0");
+        assert_eq!(found.dependencies["hl7.fhir.r4.core"], "4.0.1");
+    }
+    assert!(client.get_package_metadata(name, "2.0.0").await.is_err());
+    assert_eq!(client.list_versions(name).await.unwrap(), ["2.1.0"]);
+}
+
 /// Fails with 503 a number of times, then serves the metadata.
 struct Flaky {
     failures: usize,

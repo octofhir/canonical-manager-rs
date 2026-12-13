@@ -200,8 +200,9 @@ struct CatalogEntry {
 #[allow(dead_code)]
 struct NpmPackageResponse {
     name: String,
+    #[serde(default)]
     versions: HashMap<String, NpmVersionInfo>,
-    #[serde(rename = "dist-tags")]
+    #[serde(default, rename = "dist-tags")]
     dist_tags: HashMap<String, String>,
     // For simple packages without versions object
     dist: Option<NpmDistInfo>,
@@ -212,8 +213,63 @@ struct NpmPackageResponse {
     // singular `fhirVersion` ("R4B") instead of `fhirVersions`.
     #[serde(rename = "fhirVersion")]
     fhir_version: Option<String>,
+    dependencies: Option<HashMap<String, String>>,
     description: Option<String>,
     canonical: Option<String>,
+}
+
+impl NpmPackageResponse {
+    // Some registries publish one release directly. Apply the same selector
+    // rules to that release and keep its dependencies for the install plan.
+    fn normalize(mut self) -> Self {
+        if self.versions.is_empty()
+            && let Some(version) = self.version.take()
+        {
+            self.dist_tags
+                .entry("latest".into())
+                .or_insert_with(|| version.clone());
+            self.versions.insert(
+                version.clone(),
+                NpmVersionInfo {
+                    name: self.name.clone(),
+                    version,
+                    description: self.description.take(),
+                    fhir_versions: self.fhir_versions.take(),
+                    fhir_version: self.fhir_version.take(),
+                    dependencies: self.dependencies.take(),
+                    canonical: self.canonical.take(),
+                    dist: self.dist.take().unwrap_or_default(),
+                },
+            );
+        }
+        self
+    }
+
+    fn release(&self, selector: &str) -> Option<(&String, &NpmVersionInfo)> {
+        use semver::{Version, VersionReq};
+        if let Some(exact) = self.versions.get_key_value(selector) {
+            return Some(exact);
+        }
+        // A dependency pinned to 1.2.3 must stay pinned. VersionReq would
+        // interpret a missing pin as ^1.2.3 and bypass the fallback registry.
+        if Version::parse(selector.trim()).is_ok() {
+            return None;
+        }
+        if let Some(tagged) = self.dist_tags.get(selector) {
+            return self.versions.get_key_value(tagged);
+        }
+        let requirement = VersionReq::parse(selector).ok()?;
+        // Keep the original key for registries with v-prefixed versions.
+        let (_, key) = self
+            .versions
+            .keys()
+            .filter_map(|key| {
+                let parsed = Version::parse(key.strip_prefix('v').unwrap_or(key)).ok()?;
+                requirement.matches(&parsed).then_some((parsed, key))
+            })
+            .max()?;
+        self.versions.get_key_value(key)
+    }
 }
 
 /// NPM version information
@@ -246,7 +302,7 @@ fn resolve_fhir_version(
 }
 
 /// NPM distribution information
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[allow(dead_code)]
 struct NpmDistInfo {
     tarball: Option<String>,
@@ -1263,79 +1319,23 @@ impl RegistryClient {
                     other => other,
                 })?;
 
-        debug!(
-            "Metadata response has {} versions",
-            npm_response.versions.len()
-        );
-        debug!("Has top-level version: {}", npm_response.version.is_some());
-
-        // Check if this is a simple response (no versions object)
-        if npm_response.versions.is_empty() && npm_response.version.is_some() {
-            // Simple format - use top-level fields
-            let download_url = npm_response
-                .dist
-                .as_ref()
-                .and_then(|d| d.tarball.clone())
-                .ok_or_else(|| RegistryError::InvalidMetadata {
-                    message: "No download URL in metadata".to_string(),
-                })?;
-
-            let fhir_version = resolve_fhir_version(
-                npm_response.fhir_versions.as_ref(),
-                npm_response.fhir_version.as_ref(),
-            );
-
-            let metadata = PackageMetadata {
-                name: name.to_string(),
-                version: version.to_string(),
-                description: npm_response.description.clone(),
-                fhir_version,
-                dependencies: HashMap::new(), // No dependencies in simple format
-                canonical_base: npm_response.canonical.clone(),
-            };
-
-            let shasum = npm_response.dist.as_ref().and_then(|d| d.shasum.clone());
-            let integrity = npm_response.dist.as_ref().and_then(|d| d.integrity.clone());
-            return Ok((metadata, download_url, shasum, integrity));
-        }
-
-        // Full format with versions object
-        // Resolve effective version: exact, dist-tag, or semver range
-        let effective_version = if let Some(info) = npm_response.versions.get(version) {
-            info.version.clone()
-        } else if let Some(tagged) = npm_response.dist_tags.get(version) {
-            tagged.clone()
-        } else if let Ok(req) = semver::VersionReq::parse(version) {
-            // Choose highest satisfying version
-            let mut vs: Vec<semver::Version> = npm_response
-                .versions
-                .keys()
-                .filter_map(|v| semver::Version::parse(v.trim_start_matches('v')).ok())
-                .collect();
-            vs.sort();
-            vs.into_iter()
-                .rev()
-                .find(|v| req.matches(v))
-                .map(|v| v.to_string())
+        let npm_response = npm_response.normalize();
+        let (effective_version, version_info) =
+            npm_response
+                .release(version)
                 .ok_or_else(|| RegistryError::PackageNotFound {
                     name: name.to_string(),
                     version: version.to_string(),
-                })?
-        } else {
-            return Err(RegistryError::PackageNotFound {
-                name: name.to_string(),
-                version: version.to_string(),
+                })?;
+        if version_info.name != name || version_info.version != *effective_version {
+            return Err(RegistryError::InvalidMetadata {
+                message: format!(
+                    "Registry entry {name}@{effective_version} declares {}@{}",
+                    version_info.name, version_info.version
+                ),
             }
             .into());
-        };
-
-        let version_info = npm_response
-            .versions
-            .get(&effective_version)
-            .ok_or_else(|| RegistryError::PackageNotFound {
-                name: name.to_string(),
-                version: effective_version.clone(),
-            })?;
+        }
 
         let download_url =
             version_info
@@ -1633,7 +1633,7 @@ impl RegistryClient {
             .into());
         }
 
-        let npm_response: NpmPackageResponse = response.json().await?;
+        let npm_response = response.json::<NpmPackageResponse>().await?.normalize();
 
         let mut versions: Vec<String> = npm_response.versions.keys().cloned().collect();
         // Sort using semver when possible, newest first; fall back to lexical

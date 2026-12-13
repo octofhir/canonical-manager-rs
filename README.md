@@ -191,12 +191,23 @@ the default package directory is `~/.fcm/packages`. The optional
 `octofhir-fcm init` command creates a project configuration that uses
 `.fcm/packages` under the working directory.
 
-For tools that read extracted JSON files, set `fhir_cache_compat = true` in
-the existing `[storage]` section before installing. FCM then mirrors new
-registry installs and their dependencies into
-`~/.fhir/packages/<name>-<version>/package/`. The default keeps resource
-bodies in the content-addressable store. Build from this checkout for
-the single-package mirroring fix if you use the published 0.2.15 CLI.
+By default FCM keeps resource bodies in the content-addressable store.
+To share extracted JSON with other FHIR tools, set `fhir_cache_compat = true`
+in the existing `[storage]` section before installing. FCM mirrors new registry
+installs and their dependencies into both cache layouts.
+
+- The shared cache uses `~/.fhir/packages/<name>#<version>/package/`.
+  FCM leaves existing shared entries untouched.
+- The legacy path is `~/.fhir/packages/<name>-<version>/package/`.
+
+For example, installing `hl7.fhir.us.core@7.0.0` exposes its manifest at
+`~/.fhir/packages/hl7.fhir.us.core#7.0.0/package/package.json`.
+Build from this checkout for shared cache support and the single-package
+mirroring fix. The published 0.2.15 CLI predates these changes.
+
+An exact dependency such as `4.0.1` requires that release. If the primary
+registry lacks it, FCM checks the configured fallbacks. An explicit range
+such as `^4.0.1` allows a newer compatible release.
 
 ```bash
 # Install a specific package and its dependencies

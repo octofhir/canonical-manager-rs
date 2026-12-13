@@ -195,8 +195,12 @@ impl ResourceIndex {
                 .is_some_and(looks_like_version)
     }
 
-    /// Prefer the business version, then the package version for equal resources.
-    pub(crate) fn compare_version(&self, other: &Self) -> std::cmp::Ordering {
+    /// Compare candidates after filtering the FHIR release and package priority.
+    /// Storage adapters should prefer the greater candidate. The business version
+    /// takes precedence over the package version, then canonical URL and package
+    /// name break ties. Two semantic versions use SemVer ordering. Other pairs
+    /// are compared segment by segment, with numeric segments compared as numbers.
+    pub fn compare_version(&self, other: &Self) -> std::cmp::Ordering {
         compare_versions(self.version.as_deref(), other.version.as_deref())
             .then_with(|| {
                 compare_versions(Some(&self.package_version), Some(&other.package_version))

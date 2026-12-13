@@ -2448,7 +2448,7 @@ impl CanonicalManager {
             #[cfg(feature = "cli")]
             Progress::step(&format!("Extracting {package_key}"));
             let extractor = self.build_extractor(self.config.storage.cache_dir.clone());
-            let extracted = extractor.extract_package(download).await?;
+            let extracted = extractor.extract_package(download.clone()).await?;
 
             // Move extracted package to packages directory
             let package_dir = self
@@ -2501,6 +2501,10 @@ impl CanonicalManager {
                     _ => return Err(e),
                 }
             }
+
+            // Keep CLI installs in sync with batch installs, including the
+            // optional cross-tool FHIR cache and the source for fcm.lock.
+            self.record_provenance_after_install(&spec, &download).await;
 
             // Mark as installed
             installed.insert(package_key.clone());

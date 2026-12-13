@@ -103,3 +103,49 @@ async fn install_then_resolve_then_search_roundtrips() {
         hits.resources.len()
     );
 }
+
+// The interactive install path uses a different entry point from install --all.
+// Use a child process with its own HOME to isolate the cross-tool package cache.
+#[cfg(all(unix, feature = "cli"))]
+#[tokio::test]
+async fn cli_install_mirrors_the_package_and_dependencies_when_enabled() {
+    let temp = tempfile::tempdir().unwrap();
+    let registry = create_test_registry_with_packages().await;
+    let mut config = FcmConfig::test_config(temp.path());
+    config.registry.url = registry.url();
+    config.registry.fallbacks.clear();
+    config.registry.retry_attempts = 1;
+    config.storage.fhir_cache_compat = true;
+    std::fs::write(
+        temp.path().join("fcm.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+
+    let home = temp.path().to_owned();
+    let result = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_octofhir-fcm"))
+            .args(["install", "hl7.fhir.us.core@6.1.0"])
+            .current_dir(&home)
+            .env_clear()
+            .env("HOME", &home)
+            .env("TMPDIR", &home)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    for package in ["hl7.fhir.us.core-6.1.0", "hl7.fhir.r4.core-4.0.1"] {
+        let root = temp
+            .path()
+            .join(".fhir/packages")
+            .join(package)
+            .join("package");
+        assert!(root.join("package.json").is_file(), "{package}");
+        assert!(
+            root.join("StructureDefinition-test.json").is_file(),
+            "{package}"
+        );
+    }
+}

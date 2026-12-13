@@ -173,20 +173,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### CLI Usage
 
-Install the CLI tool:
+Install the CLI and verify that your shell can find it.
 
 ```bash
-cargo install octofhir-canonical-manager --features cli
+cargo install --locked octofhir-canonical-manager --bin octofhir-fcm
+command -v octofhir-fcm
+octofhir-fcm --version
 ```
 
-Initialize and use:
+Cargo normally installs the binary in `$CARGO_HOME/bin` (by default
+`~/.cargo/bin`). From a checkout, `cargo build --locked --bin octofhir-fcm`
+creates `target/debug/octofhir-fcm`.
+
+Use `name@version` for one package. To install the packages declared in
+`fcm.toml`, run `octofhir-fcm install --all`. Without a configuration file,
+the default package directory is `~/.fcm/packages`. The optional
+`octofhir-fcm init` command creates a project configuration that uses
+`.fcm/packages` under the working directory.
+
+For tools that read extracted JSON files, set `fhir_cache_compat = true` in
+the existing `[storage]` section before installing. FCM then mirrors new
+registry installs and their dependencies into
+`~/.fhir/packages/<name>-<version>/package/`. The default keeps resource
+bodies in the content-addressable store. Build from this checkout for
+the single-package mirroring fix if you use the published 0.2.15 CLI.
 
 ```bash
-# Initialize configuration
-octofhir-fcm init
-
-# Install packages
-octofhir-fcm install hl7.fhir.us.core@6.1.0
+# Install a specific package and its dependencies
+octofhir-fcm install hl7.fhir.us.core@7.0.0
 
 # Search resources
 octofhir-fcm search "Patient" --resource-type StructureDefinition
@@ -323,8 +337,9 @@ manager.load_resources_from_directory(Path::new("/path/to/resources"), "my.names
 | Command | Description |
 |---------|-------------|
 | `init` | Initialize FCM configuration |
-| `install <package>[@version]` | Install FHIR package |
-| `remove <package>[@version]` | Remove FHIR package |
+| `install <package>@<version>` | Install a FHIR package and its dependencies |
+| `install --all` | Install packages from the active configuration |
+| `remove <package>@<version>` | Remove FHIR package |
 | `list` | List installed packages |
 | `search <query>` | Search for resources |
 | `search-params <resource-type>` | Get search parameters for a resource type |

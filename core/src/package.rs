@@ -203,7 +203,7 @@ pub struct ExtractedPackage {
 pub struct PackageManifest {
     pub name: String,
     pub version: String,
-    #[serde(rename = "fhirVersions")]
+    #[serde(flatten, with = "manifest_releases")]
     pub fhir_versions: Option<Vec<String>>,
     #[serde(default)]
     pub dependencies: HashMap<String, String>,
@@ -213,6 +213,43 @@ pub struct PackageManifest {
     pub package_type: Option<String>,
     pub title: Option<String>,
     pub description: Option<String>,
+}
+
+// Multiple spellings can coexist in one package.json. Plain serde aliases
+// would reject such a manifest as a duplicate field. Persist only the modern
+// spelling so a round trip through storage preserves the selected releases.
+mod manifest_releases {
+    use serde::{Deserialize, Deserializer, Serializer, ser::SerializeMap};
+
+    #[derive(Deserialize)]
+    struct Releases {
+        #[serde(rename = "fhirVersions")]
+        current: Option<Vec<String>>,
+        #[serde(rename = "fhir-version-list")]
+        legacy: Option<Vec<String>>,
+        #[serde(rename = "fhirVersion")]
+        single: Option<String>,
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<String>>, D::Error> {
+        let fields = Releases::deserialize(deserializer)?;
+        Ok(fields
+            .current
+            .filter(|v| !v.is_empty())
+            .or_else(|| fields.legacy.filter(|v| !v.is_empty()))
+            .or_else(|| fields.single.map(|v| vec![v])))
+    }
+
+    pub fn serialize<S: Serializer>(
+        versions: &Option<Vec<String>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry("fhirVersions", versions)?;
+        map.end()
+    }
 }
 
 /// Representation of a FHIR resource extracted from a package.
@@ -1061,6 +1098,24 @@ mod tests {
         fs::write(&package_json, r#"{"name": "test", "version": "1.0.0"}"#).unwrap();
 
         assert!(extractor.validate_package(&valid_path).await.is_ok());
+    }
+
+    #[test]
+    fn manifest_release_precedence_and_round_trip() {
+        let mut input = serde_json::json!({
+            "name":"test.package", "version":"1.0.0",
+            "fhirVersion":"4.0.1", "fhir-version-list":["4.3.0"],
+            "fhirVersions":["5.0.0", "6.0.0-ballot5"]
+        });
+        let manifest: PackageManifest = serde_json::from_value(input.clone()).unwrap();
+        let output = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(output["fhirVersions"], input["fhirVersions"]);
+        assert!(output.get("fhir-version-list").is_none());
+        assert!(output.get("fhirVersion").is_none());
+
+        input["fhirVersions"] = serde_json::json!([]);
+        let fallback: PackageManifest = serde_json::from_value(input).unwrap();
+        assert_eq!(fallback.fhir_versions, Some(vec!["4.3.0".to_owned()]));
     }
 
     #[tokio::test]

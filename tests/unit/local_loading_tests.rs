@@ -439,3 +439,39 @@ async fn fuzzy_candidates_see_a_package_installed_before_the_first_query() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn legacy_manifest_releases_survive_local_loading_and_versioned_resolution() {
+    let dir = TempDir::new().unwrap();
+    let manager = CanonicalManager::new(FcmConfig::test_config(dir.path()))
+        .await
+        .unwrap();
+    for (name, release_fields, expected) in [
+        (
+            "legacy.ig",
+            serde_json::json!({"fhir-version-list": ["5.0.0"]}),
+            "5.0.0",
+        ),
+        (
+            "singular.ig",
+            serde_json::json!({"fhirVersion": "4.3.0"}),
+            "4.3.0",
+        ),
+    ] {
+        let path = create_test_package_dir(dir.path(), name, "1.0.0").await;
+        let mut manifest = release_fields;
+        manifest["name"] = serde_json::json!(name);
+        manifest["version"] = serde_json::json!("1.0.0");
+        fs::write(path.join("package.json"), manifest.to_string())
+            .await
+            .unwrap();
+        let info = manager.load_from_directory(&path, None).await.unwrap();
+        assert_eq!(info.fhir_version, expected);
+        let url = format!("http://example.org/{name}/StructureDefinition/custom-patient");
+        let resource = manager
+            .resolve_with_fhir_version(&url, expected)
+            .await
+            .unwrap();
+        assert_eq!(resource.package_info.fhir_version, expected);
+    }
+}

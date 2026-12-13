@@ -343,6 +343,39 @@ manager.load_from_directory(Path::new("/path/to/package"), Some("my.package@1.0.
 manager.load_resources_from_directory(Path::new("/path/to/resources"), "my.namespace").await?;
 ```
 
+### Resolve a logical FHIR ID
+
+When a reference gives you `StructureDefinition/Patient`, choose the package
+that should supply the definition. The example assumes the R4 core package
+is installed. Build from this checkout to use `resolve_by_id` and `resolve-id`.
+
+```rust
+use octofhir_canonical_manager::{CanonicalManager, ResourceScope, Result};
+
+async fn patient_definition(manager: &CanonicalManager) -> Result<()> {
+    let scope = ResourceScope::Package {
+        name: "hl7.fhir.r4.core",
+        version: "4.0.1",
+    };
+    let profile = manager.resolve_by_id("StructureDefinition", "Patient", scope).await?;
+    println!("{}", profile.canonical_url);
+    Ok(())
+}
+```
+
+```bash
+octofhir-fcm resolve-id StructureDefinition/Patient --package hl7.fhir.r4.core@4.0.1 --format json
+octofhir-fcm resolve-id StructureDefinition/Patient --fhir-version 4.0.1
+```
+
+`ResourceScope::FhirVersion("4.0.1")` searches every package indexed for
+that release. The lookup matches the type and logical ID case-sensitively
+and checks the selected JSON before returning it. A missing ID yields
+`ResourceIdNotFound`. Multiple matches yield `AmbiguousResourceId` even
+when a package has higher priority. Narrow the scope to one package, or
+use `resolve("url|version")` for a specific business version. For a list of
+case-insensitive candidates across packages, use `find_by_type_and_id`.
+
 ## CLI Commands
 
 | Command | Description |
@@ -355,6 +388,7 @@ manager.load_resources_from_directory(Path::new("/path/to/resources"), "my.names
 | `search <query>` | Search for resources |
 | `search-params <resource-type>` | Get search parameters for a resource type |
 | `resolve <url>` | Resolve canonical URL |
+| `resolve-id <type>/<id>` | Resolve one logical ID with `--package name@version` or `--fhir-version release` |
 | `update` | Update package indexes |
 | `config` | Manage configuration |
 | `store` | Inspect, verify, and clean the content-addressable store (`path`, `verify`, `gc`, `prune`) |

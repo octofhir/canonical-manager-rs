@@ -317,6 +317,22 @@ pub enum ResolutionError {
 
     #[error("Resolution timeout for: {url}")]
     ResolutionTimeout { url: String },
+
+    #[error("Invalid resource lookup: {reason}")]
+    InvalidResourceLookup { reason: &'static str },
+
+    #[error("Resource {reference} not found in {scope}")]
+    ResourceIdNotFound { reference: String, scope: String },
+
+    #[error("Ambiguous resource {reference} in {scope} ({matches} matches)")]
+    AmbiguousResourceId {
+        reference: String,
+        scope: String,
+        matches: usize,
+    },
+
+    #[error("Indexed resource {reference} in {package} disagrees with its JSON type or id")]
+    ResourceIdentityMismatch { reference: String, package: String },
 }
 
 /// Errors related to search operations.

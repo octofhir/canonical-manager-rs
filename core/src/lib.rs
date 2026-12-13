@@ -190,7 +190,7 @@ pub use progress::{
     InstallProgressCallback, InstallProgressContext,
 };
 pub use registry::PackageInfo as RegistryPackageInfo;
-pub use resolver::CanonicalResolver;
+pub use resolver::{CanonicalResolver, ResourceScope};
 pub use search::SearchEngine;
 pub use traits::{PackageStore, SearchStorage};
 pub use unified_storage::{UnifiedIntegrityReport, UnifiedStorageStats};
@@ -2621,8 +2621,31 @@ impl CanonicalManager {
         search::SearchQueryBuilder::with_engine(Arc::clone(&self.search_engine))
     }
 
-    /// Find resource by exact resource type and ID match (fast path, no text search)
-    /// This is much faster than using search() for exact ID lookups
+    /// Resolve a logical FHIR ID within one installed package or FHIR release.
+    ///
+    /// IDs are case-sensitive. Missing and ambiguous matches are distinct
+    /// [resolution errors](error::ResolutionError). See [`CanonicalResolver::resolve_by_id`].
+    ///
+    /// ```rust,no_run
+    /// use octofhir_canonical_core::{CanonicalManager, ResourceScope};
+    /// # async fn example(manager: &CanonicalManager) -> octofhir_canonical_core::Result<()> {
+    /// let scope = ResourceScope::Package { name: "hl7.fhir.r4.core", version: "4.0.1" };
+    /// let profile = manager.resolve_by_id("StructureDefinition", "Patient", scope).await?;
+    /// assert_eq!(profile.resource.content["id"], "Patient");
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn resolve_by_id(
+        &self,
+        resource_type: &str,
+        id: &str,
+        scope: ResourceScope<'_>,
+    ) -> Result<resolver::ResolvedResource> {
+        self.resolver.resolve_by_id(resource_type, id, scope).await
+    }
+
+    /// Find indexed candidates by type and case-insensitive ID across packages.
+    /// Use [`Self::resolve_by_id`] to require a unique, case-sensitive match.
     pub async fn find_by_type_and_id(
         &self,
         resource_type: &str,

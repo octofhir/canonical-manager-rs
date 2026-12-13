@@ -217,6 +217,9 @@ impl CliError for ResolutionError {
                 url.bright_white(),
                 "💡".yellow()
             )),
+            ResolutionError::AmbiguousResourceId { .. } => Some(
+                "Specify --package name@version. For duplicates within one package, use the canonical URL and business version.".into(),
+            ),
             ResolutionError::AmbiguousResolution { url } => Some(format!(
                 "{} Multiple resources found for: {}\n{} Use package priorities to resolve conflicts",
                 "💡".yellow(),

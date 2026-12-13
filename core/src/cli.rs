@@ -140,6 +140,8 @@ pub enum Commands {
     SearchParams(SearchParamsCommand),
     /// Resolve canonical URLs
     Resolve(ResolveCommand),
+    /// Resolve one case-sensitive ResourceType/id in an installed package or FHIR release
+    ResolveId(ResolveIdCommand),
     /// Update package indexes
     Update,
     /// Manage configuration
@@ -298,6 +300,45 @@ pub struct ResolveCommand {
     pub details: bool,
 }
 
+/// Resolve a logical ID independently of canonical URL search.
+#[derive(Parser, Debug)]
+#[command(group(clap::ArgGroup::new("scope").required(true).args(["package", "fhir_version"])))]
+pub struct ResolveIdCommand {
+    /// Logical reference, for example StructureDefinition/Patient
+    #[arg(value_name = "TYPE/ID", value_parser = parse_resource_reference)]
+    pub reference: (String, String),
+
+    /// Exact installed package coordinate
+    #[arg(long, value_name = "NAME@VERSION", value_parser = parse_package_coordinate)]
+    pub package: Option<(String, String)>,
+
+    /// Exact FHIR release, for example 4.0.1
+    #[arg(long, value_name = "RELEASE", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub fhir_version: Option<String>,
+
+    /// Output format
+    #[arg(long, default_value = "text", value_parser = ["text", "json"])]
+    pub format: String,
+
+    /// Show resolution path details
+    #[arg(long)]
+    pub details: bool,
+}
+
+fn parse_resource_reference(value: &str) -> Result<(String, String), String> {
+    let (resource_type, id) = value.split_once('/').ok_or("expected ResourceType/id")?;
+    crate::resolver::validate_resource_id(resource_type, id).map_err(|e| e.to_string())?;
+    Ok((resource_type.into(), id.into()))
+}
+
+fn parse_package_coordinate(value: &str) -> Result<(String, String), String> {
+    let (name, version) = value
+        .rsplit_once('@')
+        .filter(|(name, version)| !name.trim().is_empty() && !version.trim().is_empty())
+        .ok_or("expected package name@version")?;
+    Ok((name.into(), version.into()))
+}
+
 /// Config command
 #[derive(Parser, Debug)]
 pub struct ConfigCommand {
@@ -350,6 +391,7 @@ pub async fn run() -> crate::Result<()> {
         Commands::Search(ref cmd) => handle_search(&cli, cmd).await,
         Commands::SearchParams(ref cmd) => handle_search_params(&cli, cmd).await,
         Commands::Resolve(ref cmd) => handle_resolve(&cli, cmd).await,
+        Commands::ResolveId(ref cmd) => handle_resolve_id(&cli, cmd).await,
         Commands::Update => handle_update(&cli).await,
         Commands::Config(ref cmd) => handle_config(&cli, cmd).await,
         Commands::Store(ref cmd) => handle_store(&cli, cmd).await,
@@ -692,6 +734,28 @@ async fn handle_resolve(cli: &Cli, cmd: &ResolveCommand) -> crate::Result<()> {
         std::process::exit(1);
     }
 
+    Ok(())
+}
+
+async fn handle_resolve_id(cli: &Cli, cmd: &ResolveIdCommand) -> crate::Result<()> {
+    let scope = match (&cmd.package, &cmd.fhir_version) {
+        (Some((name, version)), None) => crate::ResourceScope::Package { name, version },
+        (None, Some(version)) => crate::ResourceScope::FhirVersion(version),
+        _ => {
+            return Err(crate::error::ResolutionError::InvalidResourceLookup {
+                reason: "choose exactly one of --package or --fhir-version",
+            }
+            .into());
+        }
+    };
+    let manager = CanonicalManager::new(load_config(cli).await?).await?;
+    let (resource_type, id) = &cmd.reference;
+    let result = manager.resolve_by_id(resource_type, id, scope).await?;
+    if cmd.format == "json" {
+        print_resolve_result_json(&result, cmd.details)?;
+    } else {
+        print_resolve_result_text(&result, cmd.details);
+    }
     Ok(())
 }
 

@@ -142,6 +142,77 @@ pub struct ResolvedResource {
     pub metadata: ResourceMetadata,
 }
 
+/// An explicit boundary for a logical FHIR ID. Both scopes use exact matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceScope<'a> {
+    /// A single installed package, using the package version from its manifest.
+    Package {
+        /// Package name.
+        name: &'a str,
+        /// Installed package version, independent of the resource's business version.
+        version: &'a str,
+    },
+    /// All packages indexed under this FHIR release, for example `4.0.1`.
+    FhirVersion(&'a str),
+}
+
+impl ResourceScope<'_> {
+    fn contains(self, entry: &ResourceIndex) -> bool {
+        match self {
+            Self::Package { name, version } => {
+                entry.package_name == name && entry.package_version == version
+            }
+            Self::FhirVersion(version) => entry.fhir_version == version,
+        }
+    }
+
+    fn validate(self) -> std::result::Result<(), ResolutionError> {
+        match self {
+            Self::Package { name, version }
+                if !name.trim().is_empty() && !version.trim().is_empty() =>
+            {
+                Ok(())
+            }
+            Self::FhirVersion(version) if !version.trim().is_empty() => Ok(()),
+            _ => Err(ResolutionError::InvalidResourceLookup {
+                reason: "provide a package name and version or a FHIR release",
+            }),
+        }
+    }
+}
+
+impl std::fmt::Display for ResourceScope<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Package { name, version } => write!(f, "package {name}@{version}"),
+            Self::FhirVersion(version) => write!(f, "FHIR {version}"),
+        }
+    }
+}
+
+pub(crate) fn validate_resource_id(
+    resource_type: &str,
+    id: &str,
+) -> std::result::Result<(), ResolutionError> {
+    if !resource_type.starts_with(|c: char| c.is_ascii_uppercase())
+        || !resource_type.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(ResolutionError::InvalidResourceLookup {
+            reason: "expected a resource type such as StructureDefinition",
+        });
+    }
+    if !(1..=64).contains(&id.len())
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    {
+        return Err(ResolutionError::InvalidResourceLookup {
+            reason: "a FHIR id must contain 1 to 64 ASCII letters, digits, dots or hyphens",
+        });
+    }
+    Ok(())
+}
+
 /// Information about how a canonical URL was resolved.
 ///
 /// Provides transparency into the resolution process, indicating whether
@@ -150,6 +221,7 @@ pub struct ResolvedResource {
 /// # Variants
 ///
 /// * `ExactMatch` - Direct match found for the requested URL
+/// * `ResourceId` - A unique type and logical ID within an explicit scope
 /// * `VersionFallback` - Resolved by falling back to a different version
 /// * `PackageFallback` - Resolved by searching alternative packages
 /// * `FuzzyMatch` - Resolved using fuzzy string matching
@@ -158,6 +230,7 @@ pub struct ResolvedResource {
 #[allow(missing_docs)]
 pub enum ResolutionPath {
     ExactMatch,
+    ResourceId,
     VersionFallback { requested: String, resolved: String },
     PackageFallback { packages: Vec<String> },
     FuzzyMatch { similarity: f64 },
@@ -267,6 +340,68 @@ impl CanonicalResolver {
                 }
                 .into()
             })
+    }
+
+    /// Load the unique resource with this case-sensitive logical ID in the requested scope.
+    ///
+    /// A missing ID returns [`ResolutionError::ResourceIdNotFound`]. Duplicate IDs
+    /// return [`ResolutionError::AmbiguousResourceId`] before any resource bodies
+    /// are read. Package priority, version fallback and fuzzy matching never apply.
+    /// A stale index whose type or ID disagrees with the stored JSON returns
+    /// [`ResolutionError::ResourceIdentityMismatch`].
+    pub async fn resolve_by_id(
+        &self,
+        resource_type: &str,
+        id: &str,
+        scope: ResourceScope<'_>,
+    ) -> Result<ResolvedResource> {
+        validate_resource_id(resource_type, id)?;
+        scope.validate()?;
+        // The storage trait returns case-insensitive candidates. Preserve that API
+        // for search callers and enforce exact FHIR identity here.
+        let mut candidates = self
+            .storage
+            .find_by_type_and_id(resource_type.to_owned(), id.to_owned())
+            .await?
+            .into_iter()
+            .filter(|entry| {
+                entry.resource_type == resource_type
+                    && entry.id.as_deref() == Some(id)
+                    && scope.contains(entry)
+            });
+        let entry = candidates
+            .next()
+            .ok_or_else(|| ResolutionError::ResourceIdNotFound {
+                reference: format!("{resource_type}/{id}"),
+                scope: scope.to_string(),
+            })?;
+        let matches = 1 + candidates.count();
+        if matches > 1 {
+            return Err(ResolutionError::AmbiguousResourceId {
+                reference: format!("{resource_type}/{id}"),
+                scope: scope.to_string(),
+                matches,
+            }
+            .into());
+        }
+        let canonical = entry.canonical_url.clone();
+        let result = self
+            .build_resolved_resource(&canonical, entry, ResolutionPath::ResourceId)
+            .await?;
+        let body = &result.resource.content;
+        if body.get("resourceType").and_then(|v| v.as_str()) != Some(resource_type)
+            || body.get("id").and_then(|v| v.as_str()) != Some(id)
+        {
+            return Err(ResolutionError::ResourceIdentityMismatch {
+                reference: format!("{resource_type}/{id}"),
+                package: format!(
+                    "{}@{}",
+                    result.package_info.name, result.package_info.version
+                ),
+            }
+            .into());
+        }
+        Ok(result)
     }
 
     /// Resolves a canonical URL to a FHIR resource.

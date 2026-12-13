@@ -447,8 +447,13 @@ The canonical manager is optimized for speed and reliability:
 - **Smart Caching**: Minimizes network requests and disk I/O
 
 ### Benchmarks
-Criterion benchmarks live in [`benches/`](benches/) (resolve, search, install, lockfile,
-CAS, tar extraction and more); run them with `cargo bench`.
+The [US Core 7.0.0 benchmark](benches/us-core/README.md) measures local package
+loading, the first 211 canonical lookups and repeated reads with different
+cache sizes. It includes Linux and macOS samples and instructions for rerunning
+the comparison.
+
+Run `cargo bench` for the [Criterion benchmarks](benches/) covering resolution,
+search, installation, lockfiles, content storage and tar extraction.
 
 ## Architecture
 

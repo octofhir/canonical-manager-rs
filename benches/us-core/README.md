@@ -7,6 +7,15 @@ It requires no patient data, terminology server or registry during measurement.
 
 ## Reproduce
 
+To repeat the Linux comparison on GitHub, open the
+[US Core benchmark workflow](https://github.com/octofhir/canonical-manager-rs/actions/workflows/us-core-linux.yml)
+and select **Run workflow**. The manual job checks the registry archive's
+SHA-256 before extraction and runs all seven modes on one Ubuntu runner.
+Download the `us-core-linux` artifact within 14 days for the raw samples,
+environment and medians. The job does not commit results.
+
+### Run locally
+
 Use a Rust toolchain supporting edition 2024, Node.js 24, npm, Git and a POSIX shell.
 Prepare the release worker and pinned JS dependencies from the repository root.
 The setup uses the workspace `Cargo.lock` as a starting point and runs `npm ci`
@@ -104,7 +113,47 @@ Rust manager performs storage reads and materializes an owned result.
 These workloads do not measure concurrent requests, edits, memory use,
 validation, network installation or end-to-end application performance.
 
-## Recorded run
+## Recorded runs
+
+Compare workers **within each run**. The operating system, processor and disk
+differ between machines. The Rust load time includes a durable SQLite index
+and file store. The JS loader builds an in-memory metadata index.
+All times are medians for one complete pass. Load and first pass are separate.
+
+### Linux x86-64
+
+The [GitHub Actions run](https://github.com/octofhir/canonical-manager-rs/actions/runs/49160869253)
+used Ubuntu 24.04 on a hosted runner reporting an AMD EPYC 7763.
+The [raw samples](results-linux.json) compare
+[f19cbc4](https://github.com/octofhir/canonical-manager-rs/commit/f19cbc44aa038040e8f8bb6ea312c901e84977f5)
+with [87a9372](https://github.com/octofhir/canonical-manager-rs/commit/87a9372e96e53ca67cd6dc30fa22964cf56cd25f).
+The library source digest, input digest, Rust 1.100.0, Node.js 24.16.0
+and loader 2.3.0 match the macOS run. All seven workers returned the expected
+JSON in all 14 measured rounds. Every Rust store contained all 211 original
+resource payloads after each run.
+
+| Worker | Load local package | First 211 URLs | Warm 63 profiles | Warm 211 URLs |
+| --- | ---: | ---: | ---: | ---: |
+| rustBefore | 135.4 ms | 95.8 ms | 49.48 ms | 92.40 ms |
+| rust | 136.5 ms | 95.2 ms | 48.16 ms | 93.53 ms |
+| js | 251.4 ms | 109.6 ms | 12.32 ms | 80.24 ms |
+| rustFitBefore | 135.5 ms | 86.7 ms | 8.18 µs | 33.77 µs |
+| rustFit | 136.5 ms | 107.1 ms | 8.00 µs | 32.84 µs |
+| jsFit | 247.9 ms | 108.2 ms | 12.42 ms | 33.64 ms |
+| jsClone | 246.4 ms | 167.8 ms | 46.19 ms | 126.10 ms |
+
+On this runner the default Rust manager loaded the package faster than the
+default JS loader in all 14 rounds. JS completed both warm workloads faster
+with default settings. With 211 entries, the Rust cache served the entire
+warm guide in 32.84 µs. Filling that cache on the first pass took 107.1 ms,
+up from 86.7 ms in the earlier build.
+
+The Linux measurements show no improvement in the default Rust load time
+between revisions. The median increased by 0.8%, and the newer build loaded
+faster in five of 14 rounds. Linux continues to sync each file individually.
+The grouped device flush applies only on macOS.
+
+### macOS arm64
 
 Apple M1, macOS arm64, Rust 1.100.0 release, Node.js 24.16.0 and
 FHIR Package Loader 2.3.0. [Raw samples](results.json) compare
@@ -112,7 +161,6 @@ FHIR Package Loader 2.3.0. [Raw samples](results.json) compare
 [517a894](https://github.com/octofhir/canonical-manager-rs/commit/517a8942c61a90c4f5b21f3012e94da68d258a3a)
 across 14 measured rounds. Every worker matched the original JSON for every
 URL. Both Rust versions preserved all 211 resource payloads byte for byte.
-Numbers are medians for **one whole pass**. Load and first pass are separate.
 
 | Worker | Load local package | First 211 URLs | Warm 63 profiles | Warm 211 URLs |
 | --- | ---: | ---: | ---: | ---: |

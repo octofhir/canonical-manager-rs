@@ -146,6 +146,86 @@ pub struct IndexEntry {
     pub type_field: Option<String>,
 }
 
+impl PackageIndex {
+    /// Read and decode each local file on the blocking pool. Bound both the
+    /// number of concurrent reads and the bytes retained for later storage.
+    pub(crate) async fn load_local_files(
+        self,
+        root: &Path,
+        mut remaining: usize,
+    ) -> Result<(Vec<FhirResource>, HashMap<PathBuf, Vec<u8>>)> {
+        use futures_util::stream::{self, StreamExt};
+
+        let mut resources = Vec::with_capacity(self.files.len());
+        let mut raw = HashMap::new();
+        let mut reads = stream::iter(self.files)
+            .map(|(filename, entry)| {
+                let root = root.to_path_buf();
+                tokio::task::spawn_blocking(move || entry.read_local(&root, &filename))
+            })
+            .buffered(num_cpus_hint());
+        while let Some(result) = reads.next().await {
+            if let Some((resource, bytes)) = result? {
+                if bytes.len() <= remaining {
+                    remaining -= bytes.len();
+                    raw.insert(resource.file_path.clone(), bytes);
+                }
+                resources.push(resource);
+            }
+        }
+        Ok((resources, raw))
+    }
+}
+
+impl IndexEntry {
+    fn read_local(self, root: &Path, filename: &str) -> Option<(FhirResource, Vec<u8>)> {
+        let paths = [
+            root.join(filename),
+            root.join("package").join(filename),
+            root.join(self.resource_type.as_deref().unwrap_or(""))
+                .join(filename),
+        ];
+        for file_path in paths {
+            let content = match std::fs::read_to_string(&file_path) {
+                Ok(content) => content,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    warn!("Failed to read {}: {}", file_path.display(), e);
+                    continue;
+                }
+            };
+            let json: serde_json::Value = match serde_json::from_str(&content) {
+                Ok(json) => json,
+                Err(e) => {
+                    warn!("Invalid JSON in {}: {}", file_path.display(), e);
+                    continue;
+                }
+            };
+            let field = |key: &str| json.get(key).and_then(|v| v.as_str()).map(String::from);
+            let resource = FhirResource {
+                resource_type: self
+                    .resource_type
+                    .or_else(|| field("resourceType"))
+                    .unwrap_or_else(|| "Unknown".to_string()),
+                id: self
+                    .id
+                    .or_else(|| field("id"))
+                    .unwrap_or_else(|| "unknown".to_string()),
+                url: self.url.or_else(|| field("url")),
+                version: self.version.or_else(|| field("version")),
+                content: json,
+                file_path,
+            };
+            return Some((resource, content.into_bytes()));
+        }
+        warn!(
+            "File listed in .index.json not found or invalid: {}",
+            filename
+        );
+        None
+    }
+}
+
 /// Complete information about an extracted FHIR package.
 ///
 /// Contains the package manifest, all extracted FHIR resources,
@@ -168,11 +248,10 @@ pub struct ExtractedPackage {
     pub manifest: PackageManifest,
     pub resources: Vec<FhirResource>,
     pub extraction_path: PathBuf,
-    /// Optional sidecar: original JSON bytes captured during the
-    /// streaming tar walk, keyed by absolute resource file path.
-    /// Downstream storage paths can hash these directly instead of
-    /// re-reading the just-written file. Empty when an `ExtractedPackage`
-    /// is constructed from disk-only inputs.
+    /// Original JSON bytes captured during tar extraction or indexed
+    /// directory loading, keyed by the resource's file path. Storage can
+    /// hash these directly. Entries may be absent when the local directory
+    /// loader reaches its byte budget or scans without an index.
     pub raw_bytes: HashMap<PathBuf, Vec<u8>>,
 }
 
@@ -1068,6 +1147,39 @@ mod tests {
             file_path,
             metadata,
         }
+    }
+
+    #[tokio::test]
+    async fn local_index_preserves_exact_bytes_paths_and_metadata_within_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("package")).unwrap();
+        fs::create_dir(root.join("Patient")).unwrap();
+        let file = root.join("package/a.json");
+        let bytes = br#"  {"resourceType":"ValueSet", "id":"from-json", "url":"urn:a"}   "#;
+        fs::write(root.join("a.json"), b"malformed").unwrap();
+        fs::write(&file, bytes).unwrap();
+        fs::write(root.join("Patient/b.json"), br#"{"id":"b"}"#).unwrap();
+        let index: PackageIndex = serde_json::from_str(
+            r#"{"files":{
+          "a.json":{"id":"from-index","version":"1.0"},
+          "b.json":{"resourceType":"Patient"},
+          "missing.json":{}
+        }}"#,
+        )
+        .unwrap();
+        let (resources, raw) = index.clone().load_local_files(root, 1024).await.unwrap();
+        assert_eq!(resources.len(), 2);
+        let a = resources.iter().find(|r| r.file_path == file).unwrap();
+        assert_eq!(a.resource_type, "ValueSet");
+        assert_eq!(a.id, "from-index");
+        assert_eq!(a.version.as_deref(), Some("1.0"));
+        assert_eq!(a.url.as_deref(), Some("urn:a"));
+        assert_eq!(raw[&file], bytes);
+        let (resources, raw) = index.load_local_files(root, 10).await.unwrap();
+        assert_eq!(resources.len(), 2);
+        assert_eq!(raw.len(), 1);
+        assert_eq!(raw[&root.join("Patient/b.json")], br#"{"id":"b"}"#);
     }
 
     #[test]

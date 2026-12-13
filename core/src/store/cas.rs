@@ -26,6 +26,9 @@ use tokio::io::AsyncWriteExt;
 use crate::error::{FcmError, Result, StorageError};
 use crate::store::paths::StorePaths;
 
+#[cfg(all(feature = "sqlite", target_os = "macos"))]
+pub(crate) mod macos;
+
 /// SHA-256 hex digest. Wrapped to keep the hash family explicit at type
 /// boundaries (we mix Blake3 elsewhere — see [`crate::content_hash`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -66,11 +69,12 @@ impl std::fmt::Display for BlobHash {
 #[derive(Debug, Clone)]
 pub struct FileCas {
     paths: StorePaths,
-    /// When `true` (default), every blob insert calls `sync_all` before
-    /// the atomic rename so the blob bytes survive a kernel crash. When
+    /// When `true` (default), every blob is synced to persistent storage
+    /// before the atomic rename. Package indexing on macOS shares the
+    /// device flush across a bounded group of synced files. When
     /// `false`, skip the fsync and rely on rename atomicity alone — a
     /// torn blob from a crash is recoverable by re-downloading its
-    /// containing package. Drops ~3 ms per blob on APFS.
+    /// containing package.
     durable: bool,
 }
 

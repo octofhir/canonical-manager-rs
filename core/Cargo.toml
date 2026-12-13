@@ -100,10 +100,13 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3.0"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", features = ["fs"], optional = true }
+
 [features]
 default = []
 http = ["dep:reqwest", "dep:sha1", "dep:rand", "dep:urlencoding"]
-sqlite = ["deadpool-sqlite", "rusqlite"]
+sqlite = ["deadpool-sqlite", "rusqlite", "dep:rustix"]
 cli = ["http","sqlite", "clap", "colored", "dep:tracing-subscriber", "tokio/macros", "tokio/rt-multi-thread"]
 fuzzy-search = []
 metrics = ["dep:metrics"]

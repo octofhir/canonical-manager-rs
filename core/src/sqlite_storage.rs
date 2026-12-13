@@ -485,12 +485,9 @@ impl SqliteStorage {
         &self.file_cas
     }
 
-    /// Serialise + hash + CAS-insert each resource and assemble the
-    /// per-row insert payload. Single source of truth shared by
-    /// `add_package` and `add_packages_batch`.
-    /// Build per-resource rows for the SQLite insert. When `raw` is
-    /// non-empty, hashes come from the captured tar bytes (no disk
-    /// re-read); otherwise falls back to reading each resource file.
+    /// Hash resources, write their original bytes to CAS and assemble
+    /// rows for `add_package` and `add_packages_batch`. Only read files
+    /// that were omitted from the optional `raw` map.
     async fn build_resource_rows_with_raw(
         &self,
         resources: &[FhirResource],
@@ -507,11 +504,14 @@ impl SqliteStorage {
             .map(|n| n.get().min(16))
             .unwrap_or(4);
         let file_cas = &self.file_cas;
+        #[cfg(target_os = "macos")]
+        let group = crate::store::cas::macos::WriteGroup::new(file_cas);
+        #[cfg(target_os = "macos")]
+        let writer = &group;
 
-        // Each future borrows its parsed resource and any captured tar bytes
-        // until the write completes. Only disk and serialization fallbacks
-        // need a buffer, bounded by the number of in-flight writes.
-        stream::iter(0..resources.len())
+        // Borrow captured bytes for hashing. Disk reads, serialization and
+        // blocking writes on macOS need owned buffers, bounded by concurrency.
+        let rows = stream::iter(0..resources.len())
             .map(|index| async move {
                 let resource = &resources[index];
                 let content_bytes: Cow<'_, [u8]> = match raw.get(&resource.file_path) {
@@ -527,6 +527,10 @@ impl SqliteStorage {
                 };
 
                 let content_hash = ContentHash::from_bytes(&content_bytes);
+                let blob_size = content_bytes.len() as u64;
+                #[cfg(target_os = "macos")]
+                let blob_hash = writer.insert_bytes(content_bytes).await?;
+                #[cfg(not(target_os = "macos"))]
                 let blob_hash = file_cas.insert_bytes(&content_bytes).await?;
 
                 let content_path = file_cas.path_for(&blob_hash).to_string_lossy().into_owned();
@@ -578,7 +582,7 @@ impl SqliteStorage {
                     id_lower: Some(resource.id.to_lowercase()),
                     blob_hash: Some(blob_hash.as_hex().to_string()),
                     package_relpath,
-                    blob_size: content_bytes.len() as u64,
+                    blob_size,
                 })
             })
             .buffer_unordered(concurrency)
@@ -586,7 +590,10 @@ impl SqliteStorage {
             .collect::<Vec<Result<ResourceRow>>>()
             .await
             .into_iter()
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        #[cfg(target_os = "macos")]
+        group.finish().await?;
+        Ok(rows)
     }
 
     /// Set package priority (higher = more preferred for resolution)
@@ -2043,18 +2050,20 @@ fn upsert_blob_and_file(
     file_kind: &str,
     now_rfc3339: &str,
 ) -> rusqlite::Result<()> {
-    tx.execute(
+    tx.prepare_cached(
         "INSERT OR IGNORE INTO blobs (hash, size, algo, inserted_at) VALUES (?1, ?2, 'sha256', ?3)",
-        rusqlite::params![blob_hash, blob_size as i64, now_rfc3339],
-    )?;
-    tx.execute(
+    )?
+    .execute(rusqlite::params![blob_hash, blob_size as i64, now_rfc3339])?;
+    tx.prepare_cached(
         r#"INSERT INTO package_files (package_id, file_path, blob_hash, file_kind)
            VALUES (?1, ?2, ?3, ?4)
            ON CONFLICT(package_id, file_path) DO UPDATE SET
                blob_hash = excluded.blob_hash,
                file_kind = excluded.file_kind"#,
-        rusqlite::params![package_id, file_path, blob_hash, file_kind],
-    )?;
+    )?
+    .execute(rusqlite::params![
+        package_id, file_path, blob_hash, file_kind
+    ])?;
     Ok(())
 }
 

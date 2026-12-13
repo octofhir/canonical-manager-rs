@@ -3409,7 +3409,7 @@ impl CanonicalManager {
 
         // Check for .index.json file
         let index_path = path.join(".index.json");
-        let mut resources = Vec::new();
+        let (resources, raw_bytes);
 
         if index_path.exists() {
             // Use .index.json to load resources
@@ -3427,74 +3427,9 @@ impl CanonicalManager {
                 })
             })?;
 
-            // Load each file from the index
-            for (filename, index_entry) in index.files.iter() {
-                // Try multiple possible paths
-                let possible_paths = vec![
-                    path.join(filename),                 // root
-                    path.join("package").join(filename), // package/
-                    path.join(index_entry.resource_type.as_deref().unwrap_or(""))
-                        .join(filename), // ResourceType/
-                ];
-
-                let mut found = false;
-                for resource_path in possible_paths {
-                    if resource_path.exists() {
-                        match fs::read_to_string(&resource_path).await {
-                            Ok(content) => {
-                                match serde_json::from_str::<serde_json::Value>(&content) {
-                                    Ok(json) => {
-                                        resources.push(FhirResource {
-                                            resource_type: index_entry
-                                                .resource_type
-                                                .clone()
-                                                .or_else(|| {
-                                                    json.get("resourceType")
-                                                        .and_then(|v| v.as_str())
-                                                        .map(String::from)
-                                                })
-                                                .unwrap_or_else(|| "Unknown".to_string()),
-                                            id: index_entry
-                                                .id
-                                                .clone()
-                                                .or_else(|| {
-                                                    json.get("id")
-                                                        .and_then(|v| v.as_str())
-                                                        .map(String::from)
-                                                })
-                                                .unwrap_or_else(|| "unknown".to_string()),
-                                            url: index_entry.url.clone().or_else(|| {
-                                                json.get("url")
-                                                    .and_then(|v| v.as_str())
-                                                    .map(String::from)
-                                            }),
-                                            version: index_entry.version.clone().or_else(|| {
-                                                json.get("version")
-                                                    .and_then(|v| v.as_str())
-                                                    .map(String::from)
-                                            }),
-                                            content: json,
-                                            file_path: resource_path,
-                                        });
-                                        found = true;
-                                        break;
-                                    }
-                                    Err(e) => {
-                                        warn!("Invalid JSON in {}: {}", resource_path.display(), e);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                warn!("Failed to read {}: {}", resource_path.display(), e);
-                            }
-                        }
-                    }
-                }
-
-                if !found {
-                    warn!("File listed in .index.json not found: {}", filename);
-                }
-            }
+            // Keep the original JSON for storage without retaining unbounded
+            // extra data when opening unusually large local packages.
+            (resources, raw_bytes) = index.load_local_files(path, 16 * 1024 * 1024).await?;
 
             info!(
                 "Loaded {} resources from .index.json in {}",
@@ -3587,7 +3522,9 @@ impl CanonicalManager {
                 })
             }
 
-            scan_directory_recursive(path, &mut resources).await?;
+            let mut scanned = Vec::new();
+            scan_directory_recursive(path, &mut scanned).await?;
+            (resources, raw_bytes) = (scanned, HashMap::new());
             info!("Found {} resources in {}", resources.len(), path.display());
         }
 
@@ -3598,7 +3535,7 @@ impl CanonicalManager {
             manifest,
             resources,
             extraction_path: path.to_path_buf(),
-            raw_bytes: HashMap::new(),
+            raw_bytes,
         };
 
         // Add to storage

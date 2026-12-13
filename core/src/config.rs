@@ -328,12 +328,11 @@ pub struct OptimizationConfig {
     #[serde(default = "default_metrics_interval")]
     pub metrics_interval: String,
 
-    /// `true` (default): file-CAS writes go through `tmp + fsync + rename`,
-    /// surviving kernel crashes mid-install. `false`: drops the
-    /// `sync_all` call. Saves ~3 ms per blob on APFS / SSD; an
-    /// in-flight torn blob is recoverable by re-downloading the
-    /// containing package — the SQLite WAL still keeps the index
-    /// durable.
+    /// Sync each staged blob before the atomic rename (default). On macOS,
+    /// package indexing shares a device flush across groups of synced files.
+    /// Set to `false` to skip syncing file contents. A crash can then require
+    /// re-downloading the package to repair damaged blobs. This setting does
+    /// not change SQLite's WAL durability.
     #[serde(default = "default_durable_writes")]
     pub durable_writes: bool,
 }

@@ -1,0 +1,13 @@
+# Staged by run.mjs in target/us-core alongside a copy of the workspace lock.
+[workspace]
+
+[package]
+name = "us-core-worker"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+octofhir-canonical-manager = { path = "../..", default-features = false, features = ["sqlite"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+serde_json = "1"

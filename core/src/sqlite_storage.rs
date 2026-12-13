@@ -833,14 +833,16 @@ impl SqliteStorage {
                r.id, r.name, r.version,
                r.sd_kind, r.sd_derivation, r.sd_type, r.sd_base_definition, r.sd_abstract,
                r.sd_impose_profiles, r.sd_characteristics, r.sd_flavor,
-               COALESCE(p.priority, 0) AS package_priority
+               COALESCE(p.priority, 0) AS package_priority, r.blob_hash
         FROM resources r
         JOIN packages p ON r.package_name = p.name AND r.package_version = p.version
     "#;
 
     #[tracing::instrument(name = "sqlite.find_resource", skip(self), fields(key = %canonical_url))]
     pub async fn find_resource(&self, canonical_url: &str) -> Result<Option<ResourceIndex>> {
-        self.exact_resource(canonical_url, None).await
+        self.exact_resource(canonical_url, None)
+            .await
+            .map(|hit| hit.map(|(index, _)| index))
     }
 
     pub async fn find_resource_with_fhir_version(
@@ -848,7 +850,9 @@ impl SqliteStorage {
         canonical_url: &str,
         fhir_version: &str,
     ) -> Result<Option<ResourceIndex>> {
-        self.exact_resource(canonical_url, Some(fhir_version)).await
+        self.exact_resource(canonical_url, Some(fhir_version))
+            .await
+            .map(|hit| hit.map(|(index, _)| index))
     }
 
     /// Choose among packages containing the same canonical, filtering on
@@ -857,7 +861,7 @@ impl SqliteStorage {
         &self,
         canonical_url: &str,
         fhir_version: Option<&str>,
-    ) -> Result<Option<ResourceIndex>> {
+    ) -> Result<Option<(ResourceIndex, Option<String>)>> {
         let url = canonical_url.to_owned();
         let version = fhir_version.map(str::to_owned);
         self.with_connection(move |conn| {
@@ -867,7 +871,7 @@ impl SqliteStorage {
             );
             let mut stmt = conn.prepare_cached(&query)?;
             let mut rows = stmt.query(rusqlite::params![url, version])?;
-            let mut best: Option<ResourceIndex> = None;
+            let mut best: Option<(ResourceIndex, Option<String>)> = None;
             let mut best_priority = i64::MIN;
             while let Some(row) = rows.next()? {
                 let priority: i64 = row.get("package_priority")?;
@@ -878,9 +882,9 @@ impl SqliteStorage {
                 if priority > best_priority
                     || best
                         .as_ref()
-                        .is_none_or(|prev| candidate.compare_version(prev).is_gt())
+                        .is_none_or(|(prev, _)| candidate.compare_version(prev).is_gt())
                 {
-                    best = Some(candidate);
+                    best = Some((candidate, row.get("blob_hash")?));
                     best_priority = priority;
                 }
             }
@@ -987,10 +991,6 @@ impl SqliteStorage {
     #[tracing::instrument(name = "sqlite.get_resource", skip(self, resource_index), fields(canonical = %resource_index.canonical_url))]
     pub async fn get_resource(&self, resource_index: &ResourceIndex) -> Result<FhirResource> {
         let canonical_url = resource_index.canonical_url.clone();
-        let resource_type = resource_index.resource_type.clone();
-        let resource_id = resource_index.id.clone().unwrap_or_default();
-        let resource_version = resource_index.version.clone();
-        let file_path = resource_index.file_path.clone();
         let package_name = resource_index.package_name.clone();
         let package_version = resource_index.package_version.clone();
         let fhir_version = resource_index.fhir_version.clone();
@@ -998,7 +998,7 @@ impl SqliteStorage {
         // A package can contain multiple business versions of one canonical.
         // Match the selected index row's content path as well, otherwise the
         // returned JSON can belong to a different version than its metadata.
-        let selected_path = file_path.to_string_lossy().into_owned();
+        let selected_path = resource_index.file_path.to_string_lossy().into_owned();
         // One DB hit pulls both addresses: `blob_hash` for the
         // file-level CAS, `content_path` as legacy fallback.
         let (blob_hex, content_path): (Option<String>, String) = tokio::time::timeout(
@@ -1037,6 +1037,16 @@ impl SqliteStorage {
             other => other,
         })?;
 
+        self.read_resource_content(resource_index, blob_hex, Path::new(&content_path))
+            .await
+    }
+
+    async fn read_resource_content(
+        &self,
+        resource_index: &ResourceIndex,
+        blob_hex: Option<String>,
+        content_path: &Path,
+    ) -> Result<FhirResource> {
         let bytes = match blob_hex {
             Some(hex) => {
                 let blob = BlobHash::from_hex(hex);
@@ -1051,40 +1061,48 @@ impl SqliteStorage {
                             "blob {} missing from FileCas, falling back to content_path: {e}",
                             blob.as_hex()
                         );
-                        tokio::fs::read(&content_path).await.map_err(|e| {
+                        tokio::fs::read(content_path).await.map_err(|e| {
                             FcmError::Storage(StorageError::IoError {
                                 message: format!(
                                     "Failed to read resource from CAS at {} (blob fallback): {}",
-                                    content_path, e
+                                    content_path.display(),
+                                    e
                                 ),
                             })
                         })?
                     }
                 }
             }
-            None => tokio::fs::read(&content_path).await.map_err(|e| {
+            None => tokio::fs::read(content_path).await.map_err(|e| {
                 FcmError::Storage(StorageError::IoError {
                     message: format!(
                         "Failed to read resource from CAS at {}: {}",
-                        content_path, e
+                        content_path.display(),
+                        e
                     ),
                 })
             })?,
         };
 
-        let json_content: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+        // Validate UTF-8 once for the whole document rather than for each
+        // JSON string. Keep serde_json's original diagnostics on invalid input.
+        let json_content = match std::str::from_utf8(&bytes) {
+            Ok(text) => serde_json::from_str(text),
+            Err(_) => serde_json::from_slice(&bytes),
+        }
+        .map_err(|e| {
             FcmError::Storage(StorageError::IoError {
                 message: format!("Failed to parse resource JSON from CAS: {e}"),
             })
         })?;
 
         Ok(FhirResource {
-            resource_type,
-            id: resource_id,
+            resource_type: resource_index.resource_type.clone(),
+            id: resource_index.id.clone().unwrap_or_default(),
             url: Some(resource_index.canonical_url.clone()),
-            version: resource_version,
+            version: resource_index.version.clone(),
             content: json_content,
-            file_path,
+            file_path: resource_index.file_path.clone(),
         })
     }
 
@@ -2312,6 +2330,21 @@ impl crate::traits::SearchStorage for SqliteStorage {
         SqliteStorage::find_resource_with_fhir_version(self, canonical_url, fhir_version).await
     }
 
+    async fn find_resource_with_content(
+        &self,
+        canonical_url: &str,
+        fhir_version: Option<&str>,
+    ) -> Result<Option<(ResourceIndex, FhirResource)>> {
+        let Some((index, blob)) = self.exact_resource(canonical_url, fhir_version).await? else {
+            return Ok(None);
+        };
+        // The statement and pool connection have been released before file I/O.
+        let resource = self
+            .read_resource_content(&index, blob, &index.file_path)
+            .await?;
+        Ok(Some((index, resource)))
+    }
+
     async fn find_by_base_url(&self, base_url: &str) -> Result<Vec<ResourceIndex>> {
         SqliteStorage::find_by_base_url(self, base_url).await
     }
@@ -2452,6 +2485,137 @@ mod tests {
             extraction_path: dir.path().to_path_buf(),
             resources: Vec::new(),
             raw_bytes: HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_content_follows_the_selected_row_and_reads_the_store_each_time() {
+        use crate::traits::SearchStorage;
+        let dir = TempDir::new().unwrap();
+        let storage = SqliteStorage::new(config(&dir)).await.unwrap();
+        let url = "https://example.org/ValueSet/color";
+        for (name, release, version) in [("v4.pkg", "4.0.1", "1.0.0"), ("v5.pkg", "5.0.0", "2.0.0")]
+        {
+            let mut package = empty_package(&dir, name);
+            package.manifest.fhir_versions = Some(vec![release.into()]);
+            package.resources.push(FhirResource {
+                resource_type: "ValueSet".into(),
+                id: "color".into(),
+                url: Some(url.into()),
+                version: Some(version.into()),
+                content: serde_json::json!({
+                    "resourceType":"ValueSet", "url":url, "version":version,
+                    "publisher":"Équipe 文", "description":"line\n2"
+                }),
+                file_path: dir.path().join(format!("{name}.json")),
+            });
+            storage.add_package(package).await.unwrap();
+        }
+        let (latest, resource) = storage
+            .find_resource_with_content(url, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.package_name, "v5.pkg");
+        assert_eq!(resource.content["version"], "2.0.0");
+        assert_eq!(resource.content["publisher"], "Équipe 文");
+        let (r4, resource) = storage
+            .find_resource_with_content(url, Some("4.0.1"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r4.package_name, "v4.pkg");
+        assert_eq!(resource.content["version"], "1.0.0");
+        assert_eq!(
+            resource.content,
+            storage.get_resource(&r4).await.unwrap().content
+        );
+        assert!(
+            storage
+                .find_resource_with_content(url, Some("4.3.0"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        storage
+            .set_package_priority("v4.pkg", "1.0.0", 10)
+            .await
+            .unwrap();
+        let (preferred, resource) = storage
+            .find_resource_with_content(url, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preferred.package_name, "v4.pkg");
+        assert_eq!(resource.content["version"], "1.0.0");
+        // A missing or corrupt selected file must still be reported. Never
+        // reuse a previous body or silently switch to the other package.
+        std::fs::write(&preferred.file_path, b"{\"id\":\"\xff\"}").unwrap();
+        let error = storage
+            .find_resource_with_content(url, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Failed to parse resource JSON"));
+        std::fs::remove_file(&preferred.file_path).unwrap();
+        assert!(storage.find_resource_with_content(url, None).await.is_err());
+        assert!(
+            storage
+                .find_resource_with_content(url, Some("5.0.0"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_content_uses_legacy_path_for_absent_or_missing_blob() {
+        use crate::traits::SearchStorage;
+        let dir = TempDir::new().unwrap();
+        let storage = SqliteStorage::new(config(&dir)).await.unwrap();
+        let url = "https://example.org/ValueSet/legacy";
+        let mut package = empty_package(&dir, "legacy.pkg");
+        let path = dir.path().join("legacy.json");
+        package.resources.push(FhirResource {
+            resource_type: "ValueSet".into(),
+            id: "legacy".into(),
+            url: Some(url.into()),
+            version: None,
+            content: serde_json::json!({"resourceType":"ValueSet","url":url,"name":"Current"}),
+            file_path: path.clone(),
+        });
+        storage.add_package(package).await.unwrap();
+        std::fs::write(&path, br#"{"resourceType":"ValueSet","name":"Legacy"}"#).unwrap();
+        let legacy = path.to_string_lossy().into_owned();
+        storage
+            .with_connection(move |conn| {
+                conn.execute("UPDATE resources SET content_path = ?1", [legacy])
+            })
+            .await
+            .unwrap();
+        let (index, resource) = storage
+            .find_resource_with_content(url, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(index.file_path, path);
+        assert_eq!(resource.content["name"], "Current");
+        for hash in [Some("0".repeat(64)), None] {
+            storage
+                .with_connection(move |conn| {
+                    conn.execute("UPDATE resources SET blob_hash = ?1", [hash])
+                })
+                .await
+                .unwrap();
+            let (index, resource) = storage
+                .find_resource_with_content(url, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(resource.content["name"], "Legacy");
+            assert_eq!(
+                resource.content,
+                storage.get_resource(&index).await.unwrap().content
+            );
         }
     }
 

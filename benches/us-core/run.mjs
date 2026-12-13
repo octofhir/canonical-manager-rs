@@ -13,7 +13,8 @@ const build = join(root, "target/us-core");
 const key = "hl7.fhir.us.core#7.0.0";
 const source = resolve(process.argv[2] || join(homedir(), ".fhir/packages", key, "package"));
 const compare = process.env.COMPARE_BASELINE === "1";
-const baseline = "f19cbc44aa038040e8f8bb6ea312c901e84977f5";
+const baseline = readFileSync(new URL("baseline.sha", import.meta.url), "utf8").trim();
+assert.match(baseline, /^[0-9a-f]{40}$/);
 const baselineWorker = join(build, "baseline-" + baseline);
 if (compare && !existsSync(baselineWorker)) {
   throw new Error("Build the reference worker first with sh benches/us-core/baseline.sh");

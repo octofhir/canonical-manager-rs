@@ -109,6 +109,26 @@ pub trait SearchStorage: Send + Sync {
         fhir_version: &str,
     ) -> Result<Option<ResourceIndex>>;
 
+    /// Return an exact match and its full content. The default preserves the
+    /// separate index and content lookups for existing backends. A backend
+    /// that already has the address can avoid a second index query.
+    async fn find_resource_with_content(
+        &self,
+        canonical_url: &str,
+        fhir_version: Option<&str>,
+    ) -> Result<Option<(ResourceIndex, FhirResource)>> {
+        let entry = match fhir_version {
+            Some(release) => {
+                self.find_resource_with_fhir_version(canonical_url, release)
+                    .await?
+            }
+            None => self.find_resource(canonical_url).await?,
+        };
+        let Some(entry) = entry else { return Ok(None) };
+        let resource = self.get_resource(&entry).await?;
+        Ok(Some((entry, resource)))
+    }
+
     /// Find all resources matching a base URL pattern
     async fn find_by_base_url(&self, base_url: &str) -> Result<Vec<ResourceIndex>>;
 

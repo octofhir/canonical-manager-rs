@@ -26,9 +26,9 @@ sh benches/us-core/prepare.sh
 node benches/us-core/run.mjs
 ~~~
 
-To compare the current library with its pre-optimization version in the
-same rounds, also run these commands. The baseline script needs commit
-`f19cbc4` in local Git history. It builds a temporary archive of that tree
+To compare the current library with the version before the exact lookup
+change, also run these commands. The baseline script needs the commit in
+[`baseline.sha`](baseline.sha) in local Git history. It builds an archive of that tree
 using the current worker, leaving the checkout and current executable alone.
 
 ~~~sh
@@ -113,7 +113,11 @@ Rust manager performs storage reads and materializes an owned result.
 These workloads do not measure concurrent requests, edits, memory use,
 validation, network installation or end-to-end application performance.
 
-## Recorded runs
+## Recorded package loading runs
+
+These earlier runs compare the package loader with `f19cbc4`. To reproduce
+them, use the revision linked for each run and its original benchmark
+scripts. The current baseline already includes the package loading changes.
 
 Compare workers **within each run**. The operating system, processor and disk
 differ between machines. The Rust load time includes a durable SQLite index

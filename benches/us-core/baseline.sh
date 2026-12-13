@@ -5,7 +5,11 @@ set -eu
 cd "$(dirname "$0")/../.."
 dest="$PWD/target/us-core"
 mkdir -p "$dest/tmp"
-revision=f19cbc44aa038040e8f8bb6ea312c901e84977f5
+revision=$(cat benches/us-core/baseline.sha)
+case "$revision" in
+  *[!0-9a-f]*|'') echo 'Invalid baseline commit' >&2; exit 1 ;;
+esac
+test "${#revision}" -eq 40
 source_dir=$(mktemp -d "$dest/tmp/baseline.XXXXXXXX")
 trap 'rm -rf "$source_dir"' EXIT
 git archive --output="$source_dir/tree.tar" "$revision"

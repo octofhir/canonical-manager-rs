@@ -441,12 +441,12 @@ impl CanonicalResolver {
 
         // Support `url|version` form per FHIR semantics
         let parsed = CanonicalWithVersion::parse(canonical_url);
-        let base = parsed.canonical.clone();
+        let base = parsed.canonical;
 
         // A pinned version (`url|version`) resolves to that version or to
         // nothing: never to another version of the same URL, nor through the
         // fuzzy or fallback steps below.
-        if let Some(ver) = parsed.version.clone() {
+        if let Some(ver) = parsed.version {
             if let Some(resource_index) = self
                 .resolve_with_version_candidates(&base, &ver, None)
                 .await?
@@ -462,12 +462,8 @@ impl CanonicalResolver {
             .into());
         }
 
-        // Step 1: Try exact match
-        if let Some(resource_index) = self.exact_candidate(&base, None).await? {
-            debug!("Found exact match for canonical URL");
-            return self
-                .build_resolved_resource(&base, resource_index, ResolutionPath::ExactMatch)
-                .await;
+        if let Some(resolved) = self.resolve_exact(&base, &base, None).await? {
+            return Ok(resolved);
         }
 
         // A version in an earlier path component (such as /v2/ValueSet)
@@ -528,6 +524,35 @@ impl CanonicalResolver {
         };
         // Earlier entries in the configuration win a max_by comparison.
         rank(b).cmp(&rank(a)).then_with(|| a.compare_version(b))
+    }
+
+    async fn resolve_exact(
+        &self,
+        requested_url: &str,
+        canonical: &str,
+        release: Option<&str>,
+    ) -> Result<Option<ResolvedResource>> {
+        // Storage can select the winner and its content address together.
+        // A resolver-specific package order still needs every candidate.
+        if self.resolution_config.package_priorities.is_empty() {
+            let Some((index, resource)) = self
+                .storage
+                .find_resource_with_content(canonical, release)
+                .await?
+            else {
+                return Ok(None);
+            };
+            self.assemble_resource(requested_url, index, resource, ResolutionPath::ExactMatch)
+                .await
+                .map(Some)
+        } else {
+            let Some(index) = self.exact_candidate(canonical, release).await? else {
+                return Ok(None);
+            };
+            self.build_resolved_resource(requested_url, index, ResolutionPath::ExactMatch)
+                .await
+                .map(Some)
+        }
     }
 
     async fn exact_candidate(
@@ -743,10 +768,11 @@ impl CanonicalResolver {
                 .await;
         }
 
-        if let Some(resource_index) = self.exact_candidate(base, Some(fhir_version)).await? {
-            return self
-                .build_resolved_resource(canonical_url, resource_index, ResolutionPath::ExactMatch)
-                .await;
+        if let Some(resolved) = self
+            .resolve_exact(canonical_url, base, Some(fhir_version))
+            .await?
+        {
+            return Ok(resolved);
         }
 
         let best = if matches!(
@@ -987,6 +1013,17 @@ impl CanonicalResolver {
         // Get the full resource content
         let resource = self.storage.get_resource(&resource_index).await?;
 
+        self.assemble_resource(requested_url, resource_index, resource, resolution_path)
+            .await
+    }
+
+    async fn assemble_resource(
+        &self,
+        requested_url: &str,
+        resource_index: ResourceIndex,
+        resource: FhirResource,
+        resolution_path: ResolutionPath,
+    ) -> Result<ResolvedResource> {
         let package_info = self
             .package_info(
                 &resource_index.package_name,
@@ -997,9 +1034,9 @@ impl CanonicalResolver {
         // Status, publisher and date live in the JSON we already loaded.
         let text = |key: &str| resource.content.get(key)?.as_str().map(str::to_owned);
         let metadata = ResourceMetadata {
-            id: resource_index.id.clone().unwrap_or_default(),
-            name: resource_index.name.clone(),
-            version: resource_index.version.clone(),
+            id: resource_index.id.unwrap_or_default(),
+            name: resource_index.name,
+            version: resource_index.version,
             status: text("status"),
             date: text("date"),
             publisher: text("publisher"),

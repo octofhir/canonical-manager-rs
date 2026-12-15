@@ -246,6 +246,7 @@ priority = 1
 cache_dir = ".fcm/cache"
 packages_dir = ".fcm/packages"
 max_cache_size = "2GB"
+fhir_cache_compat = false  # Set to true before installing to share JSON with other FHIR tools.
 
 # Optimization settings (SQLite handles indexing automatically)
 [optimization]
@@ -263,6 +264,38 @@ enable_metrics = true
 metrics_interval = "30s"
 ```
 
+### Check installed packages in CI
+
+Run these commands from the directory containing the example `fcm.toml`.
+Keep `packages_dir` project-local because `lock` records **every installed
+package** in the selected store, including transitive dependencies and
+packages installed manually.
+
+```bash
+octofhir-fcm install --all
+octofhir-fcm list
+octofhir-fcm lock
+```
+
+Review and commit `fcm.toml` and `fcm.lock` together. In CI, start with a
+clean project store and run the following from the same project directory.
+
+```bash
+octofhir-fcm install --all --frozen-lockfile
+```
+
+The command requires `fcm.lock` in the working directory. It installs the
+configured packages, then checks the installed set, versions, integrity
+metadata, source URLs, dependencies and FHIR versions against the lockfile.
+It can download packages and change local storage even when verification
+fails. It leaves the lockfile unchanged.
+
+If CI reports an unexpected package, use `octofhir-fcm list` to check for
+leftovers in a restored store. With the example configuration, cache
+`.fcm/packages` and `.fcm/cache` together and key the cache on both
+`fcm.toml` and `fcm.lock`. After an intentional dependency change, repeat
+the first three commands in a clean project store and review the diff.
+
 ### Configuration Options
 
 #### Registry Settings
@@ -273,8 +306,9 @@ metrics_interval = "30s"
 - `retry_attempts`: Number of retry attempts for failed requests
 
 #### Storage Settings
-- `cache_dir`: Directory for package downloads cache
-- `packages_dir`: Directory for extracted packages
+- `cache_dir` holds downloaded data and the content-addressable store.
+- `packages_dir` holds the installed package index in `storage.db`.
+- `fhir_cache_compat` mirrors newly installed registry packages to `~/.fhir/packages` (default `false`).
 - `max_cache_size`: Maximum cache size (e.g., "2GB", "500MB")
 
 #### Optimization Settings
@@ -414,6 +448,7 @@ case-insensitive candidates across packages, use `find_by_type_and_id`.
 | `init` | Initialize FCM configuration |
 | `install <package>@<version>` | Install a FHIR package and its dependencies |
 | `install --all` | Install packages from the active configuration |
+| `install --all --frozen-lockfile` | [Verify installed packages against the committed lockfile](#check-installed-packages-in-ci) |
 | `remove <package>@<version>` | Remove FHIR package |
 | `list` | List installed packages |
 | `search <query>` | Search for resources |

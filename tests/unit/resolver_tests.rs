@@ -1021,3 +1021,60 @@ async fn pinned_canonical_wins_over_a_version_path_with_the_same_business_versio
         "path"
     );
 }
+
+#[tokio::test]
+async fn name_resolution_ranks_packages_and_versions_without_matching_ids_or_urls() {
+    let dir = setup_test_env();
+    let storage = Arc::new(
+        SqliteStorage::new(StorageConfig {
+            cache_dir: dir.path().join("cache"),
+            packages_dir: dir.path().join("packages"),
+            max_cache_size: "100MB".into(),
+            connection_pool_size: 2,
+            fhir_cache_compat: false,
+        })
+        .await
+        .unwrap(),
+    );
+    let base = "https://example.org/ValueSet/colors";
+    // The helper uses "<package>-vs" for the logical ID.
+    for (pkg, version, name) in [
+        ("local", "1.9.0", "Colors-vs"),
+        ("upstream", "1.10.0", "Colors-vs"),
+        ("colors", "9.0.0", "Kappa"),
+    ] {
+        let mut package = value_set_package(&dir, pkg, base, version);
+        let entry = &mut package.resources[0];
+        entry.content["name"] = json!(name);
+        std::fs::write(&entry.file_path, entry.content.to_string()).unwrap();
+        storage.add_package(package).await.unwrap();
+    }
+    let resolver = CanonicalResolver::new(storage.clone()).await;
+    let latest = resolver.resolve_by_name("COLORS-VS").await.unwrap();
+    assert_eq!(latest.package_info.name, "upstream");
+    assert_eq!(latest.resource.content["version"], "1.10.0");
+    assert!(resolver.resolve_by_name(base).await.is_err());
+    // SQLite stores normalized Unicode, including the Kelvin sign.
+    assert_eq!(
+        resolver
+            .resolve_by_name("Kappa")
+            .await
+            .unwrap()
+            .package_info
+            .name,
+        "colors"
+    );
+    assert!(resolver.resolve_by_name("local-vs").await.is_err());
+
+    let preferred = CanonicalResolver::with_config(
+        storage,
+        ResolutionConfig {
+            package_priorities: vec!["colors".into(), "local".into()],
+            ..Default::default()
+        },
+    )
+    .await;
+    let selected = preferred.resolve_by_name("colors-vs").await.unwrap();
+    assert_eq!(selected.package_info.name, "local");
+    assert_eq!(selected.resource.content["version"], "1.9.0");
+}

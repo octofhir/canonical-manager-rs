@@ -882,6 +882,8 @@ impl CanonicalResolver {
     /// which is necessary for SUSHI compatibility. For example, when a FSH file uses
     /// `Parent: USCoreVitalSignsProfile`, SUSHI can find the resource with
     /// `name="USCoreVitalSignsProfile"` even though the canonical URL is different.
+    /// Case-insensitive name matches are ranked by configured package priority,
+    /// then by business version and package version.
     ///
     /// # Arguments
     ///
@@ -906,7 +908,23 @@ impl CanonicalResolver {
     pub async fn resolve_by_name(&self, name: &str) -> Result<ResolvedResource> {
         info!("Resolving by name: {}", name);
 
-        if let Some(resource_index) = self.storage.find_resource_by_name(name).await? {
+        // The single-row storage lookup can hide a newer or preferred package.
+        // Rank index rows before fetching a body. The key lookup also returns
+        // ID and URL matches, which are not valid substitutes for a name.
+        let folded = name.to_lowercase();
+        if let Some(resource_index) = self
+            .storage
+            .find_resource_infos(name, None, None)
+            .await?
+            .into_iter()
+            .filter(|item| {
+                item.name.as_deref().is_some_and(|candidate| {
+                    candidate.eq_ignore_ascii_case(&folded)
+                        || (!candidate.is_ascii() && candidate.to_lowercase() == folded)
+                })
+            })
+            .max_by(|a, b| self.compare_candidates(a, b))
+        {
             debug!("Found resource by name: {}", name);
             let canonical_url = resource_index.canonical_url.clone();
             return self

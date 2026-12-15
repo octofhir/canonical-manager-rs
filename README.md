@@ -171,6 +171,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+For a custom `SearchStorage` backend, filter by canonical URL and requested
+FHIR release, then apply package priority. Within the winning priority, use
+`rows.into_iter().max_by(|a, b| a.compare_version(b))` on the matching
+`ResourceIndex` rows before loading the selected body. With business versions
+`1.5`, `1.9.0`, and `v2.0.0`, the winner is `v2.0.0` in every row order.
+A SQL `LIMIT 1` before this comparison can hide the winner.
+
 ### CLI Usage
 
 Install the CLI and verify that your shell can find it.

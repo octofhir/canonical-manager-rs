@@ -198,8 +198,10 @@ impl ResourceIndex {
     /// Compare candidates after filtering the FHIR release and package priority.
     /// Storage adapters should prefer the greater candidate. The business version
     /// takes precedence over the package version, then canonical URL and package
-    /// name break ties. Two semantic versions use SemVer ordering. Other pairs
-    /// are compared segment by segment, with numeric segments compared as numbers.
+    /// name break ties. Two semantic versions use SemVer ordering. Mixed
+    /// formats compare the dotted version before any suffix first, with
+    /// numeric segments compared as numbers. For identical cores a valid
+    /// SemVer takes precedence over a nonstandard suffix.
     pub fn compare_version(&self, other: &Self) -> std::cmp::Ordering {
         compare_versions(self.version.as_deref(), other.version.as_deref())
             .then_with(|| {
@@ -210,22 +212,44 @@ impl ResourceIndex {
     }
 }
 
-/// Order two versions: as semver when both parse, else segment by segment
-/// (numbers numerically).
+/// All SemVer variants of the same major.minor.patch must compare the
+/// same way against any non-SemVer. Otherwise the winning resource can
+/// depend on the order in which a storage backend returns the rows.
 fn compare_versions(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
-    let (a, b) = (a.unwrap_or(""), b.unwrap_or(""));
-    if let (Ok(va), Ok(vb)) = (
-        semver::Version::parse(a.trim_start_matches('v')),
-        semver::Version::parse(b.trim_start_matches('v')),
-    ) {
-        return va.cmp(&vb);
+    let a = a.unwrap_or("");
+    let b = b.unwrap_or("");
+    if a == b {
+        return std::cmp::Ordering::Equal;
     }
-    let segments = |v: &str| -> Vec<(u64, String)> {
-        v.split(['.', '-'])
-            .map(|part| (part.parse::<u64>().unwrap_or(0), part.to_owned()))
-            .collect()
-    };
-    segments(a).cmp(&segments(b))
+    fn normalize(version: &str) -> &str {
+        let stripped = version.trim_start_matches('v');
+        if stripped.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            stripped
+        } else {
+            version
+        }
+    }
+    let (a, b) = (normalize(a), normalize(b));
+    let va = semver::Version::parse(a);
+    let vb = semver::Version::parse(b);
+    if let (Ok(va), Ok(vb)) = (&va, &vb) {
+        return va.cmp(vb);
+    }
+    fn segments(version: &str) -> impl Iterator<Item = (Option<u64>, &str)> {
+        version
+            .split(['.', '-', '+'])
+            .map(|part| (part.parse().ok(), part))
+    }
+    fn core(version: &str) -> &str {
+        version
+            .split_once(['-', '+'])
+            .map_or(version, |(base, _)| base)
+    }
+    segments(core(a))
+        .cmp(segments(core(b)))
+        .then_with(|| va.is_ok().cmp(&vb.is_ok()))
+        .then_with(|| segments(a).cmp(segments(b)))
+        .then_with(|| a.cmp(b))
 }
 
 /// Legacy metadata struct for backward compatibility during migration

@@ -202,8 +202,7 @@ installs and their dependencies into both cache layouts.
 
 For example, installing `hl7.fhir.us.core@7.0.0` exposes its manifest at
 `~/.fhir/packages/hl7.fhir.us.core#7.0.0/package/package.json`.
-Build from this checkout for shared cache support and the single-package
-mirroring fix. The published 0.2.15 CLI predates these changes.
+Use CLI 0.2.16 or later for shared cache support, including single-package installs.
 
 An exact dependency such as `4.0.1` requires that release. If the primary
 registry lacks it, FCM checks the configured fallbacks. An explicit range
@@ -345,7 +344,7 @@ manager.load_resources_from_directory(Path::new("/path/to/resources"), "my.names
 
 ### Share parsed resources across repeated lookups
 
-Build from this checkout for the optional in-memory cache. Keep one cache
+Version 0.2.16 includes the optional in-memory cache. Keep one cache
 alive across reads of the same working set. The first lookup calls
 `manager.resolve` and subsequent hits return an `Arc<ResolvedResource>`
 without SQLite queries, file reads or JSON decoding.
@@ -379,7 +378,7 @@ independently owned results or to read through storage on every call.
 
 When a reference gives you `StructureDefinition/Patient`, choose the package
 that should supply the definition. The example assumes the R4 core package
-is installed. Build from this checkout to use `resolve_by_id` and `resolve-id`.
+is installed. Version 0.2.16 includes both `resolve_by_id` and the CLI command `resolve-id`.
 
 ```rust
 use octofhir_canonical_manager::{CanonicalManager, ResourceScope, Result};

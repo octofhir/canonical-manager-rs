@@ -41,6 +41,12 @@ jobs:
       - name: Run all checks
         run: just check
 
+      # CI skips network tests by default. These tests use a loopback registry.
+      - name: Verify frozen installs against the local registry fixture
+        env:
+          FCM_RUN_NET_TESTS: "1"
+        run: cargo test --locked --all-features --test integration_tests frozen_lockfile_tests
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest

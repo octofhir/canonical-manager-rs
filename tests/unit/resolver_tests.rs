@@ -637,6 +637,8 @@ async fn test_pinned_version_is_honored() {
     for (package, package_url, version) in [
         ("first.package", url, "1.0.0"),
         ("second.package", url, "2.0.0"),
+        ("extended.package", url, "4.0.0.1"),
+        ("preview.package", url, "5.0.0-beta.2"),
         (
             "sibling.package",
             "http://example.com/ValueSet/codes-extra",
@@ -658,6 +660,22 @@ async fn test_pinned_version_is_honored() {
     // A partial version matches its most recent completion.
     let resolved = resolver.resolve(&format!("{url}|2")).await.unwrap();
     assert_eq!(resolved.resource.version.as_deref(), Some("2.0.0"));
+    // A complete SemVer pin must not expand into a longer dotted version.
+    for version in ["4.0.0", "5.0.0-beta"] {
+        let pin = format!("{url}|{version}");
+        assert!(resolver.resolve(&pin).await.is_err(), "{pin}");
+        assert!(
+            resolver
+                .resolve_with_fhir_version(&pin, "4.0.1")
+                .await
+                .is_err(),
+            "{pin}"
+        );
+    }
+    for version in ["4.0.0.1", "5.0.0-beta.2"] {
+        let resolved = resolver.resolve(&format!("{url}|{version}")).await.unwrap();
+        assert_eq!(resolved.resource.version.as_deref(), Some(version));
+    }
     // Neither a missing version nor the sibling's version resolves.
     assert!(resolver.resolve(&format!("{url}|9.9.9")).await.is_err());
     assert!(resolver.resolve(&format!("{url}|3.0.0")).await.is_err());

@@ -615,12 +615,16 @@ impl CanonicalResolver {
             }
             _ => None,
         };
-        let prefix = format!("{}.", desired.original);
+        // Never treat a complete SemVer pin as a dotted prefix. For example,
+        // a full prerelease like 1.0.0-beta must not select 1.0.0-beta.2.
+        let partial = desired.semver.is_none() && !matches!(preference, VersionPreference::Exact);
         let quality = |version: &str| {
             if version == desired.original {
                 Some(3)
-            } else if !matches!(preference, VersionPreference::Exact)
-                && version.starts_with(&prefix)
+            } else if partial
+                && version
+                    .strip_prefix(desired.original.as_str())
+                    .is_some_and(|suffix| suffix.starts_with('.'))
             {
                 Some(2)
             } else if let Some(req) = &compatible

@@ -952,3 +952,72 @@ async fn prefix_reads_match_literal_case_sensitive_unicode_paths() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn pinned_canonical_wins_over_a_version_path_with_the_same_business_version() {
+    let dir = setup_test_env();
+    let storage = Arc::new(
+        SqliteStorage::new(StorageConfig {
+            cache_dir: dir.path().join("cache"),
+            packages_dir: dir.path().join("packages"),
+            max_cache_size: "100MB".into(),
+            connection_pool_size: 2,
+            fhir_cache_compat: false,
+        })
+        .await
+        .unwrap(),
+    );
+    let base = "https://example.org/ValueSet/colors";
+    let path = format!("{base}/1.0.0");
+    let pin = format!("{base}|1.0.0");
+    let resolver = CanonicalResolver::new(storage.clone()).await;
+    storage
+        .add_package(value_set_package(&dir, "path", &path, "1.0.0"))
+        .await
+        .unwrap();
+    assert_eq!(
+        resolver.resolve(&pin).await.unwrap().package_info.name,
+        "path"
+    );
+    let mut legacy = value_set_package(&dir, "legacy", &format!("{base}/2.0.0"), "2.0.0");
+    let resource = &mut legacy.resources[0];
+    resource.version = None;
+    resource.content.as_object_mut().unwrap().remove("version");
+    std::fs::write(&resource.file_path, resource.content.to_string()).unwrap();
+    storage.add_package(legacy).await.unwrap();
+    storage
+        .add_package(value_set_package(
+            &dir,
+            "contradictory",
+            &format!("{base}/2.0.0"),
+            "3.0.0",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resolver
+            .resolve_with_version(base, "2.0.0")
+            .await
+            .unwrap()
+            .package_info
+            .name,
+        "legacy"
+    );
+    storage
+        .add_package(value_set_package(&dir, "canonical", base, "1.0.0"))
+        .await
+        .unwrap();
+    for result in [
+        resolver.resolve(&pin).await,
+        resolver.resolve_with_fhir_version(&pin, "4.0.1").await,
+        resolver.resolve_with_version(base, "1.0.0").await,
+    ] {
+        let answer = result.unwrap();
+        assert_eq!(answer.package_info.name, "canonical");
+        assert_eq!(answer.resource.url.as_deref(), Some(base));
+    }
+    assert_eq!(
+        resolver.resolve(&path).await.unwrap().package_info.name,
+        "path"
+    );
+}

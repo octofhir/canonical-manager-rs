@@ -643,7 +643,14 @@ impl CanonicalResolver {
                 item.matches_base(base_canonical)
                     && fhir_version.is_none_or(|v| item.fhir_version == v)
             })
-            .filter_map(|item| Some((quality(item.version.as_deref()?)?, item)))
+            .filter_map(|item| {
+                let score = quality(item.version.as_deref()?)?;
+                // A version path is a fallback identity. Never let one
+                // shadow the requested URL and exact business version.
+                let exact = item.canonical_url == base_canonical
+                    && item.version.as_deref() == Some(desired.original.as_str());
+                Some(((exact, score), item))
+            })
             .max_by(|(qa, a), (qb, b)| qa.cmp(qb).then_with(|| self.compare_candidates(a, b)))
             .map(|(_, item)| item))
     }
@@ -694,29 +701,31 @@ impl CanonicalResolver {
                 format!("{}/{}", canonical_url.trim_end_matches('/'), version)
             };
 
-        // Try exact match with versioned URL
-        if let Some(resource_index) = self.exact_candidate(&versioned_url, None).await?
-            && resource_index
-                .version
-                .as_deref()
-                .is_none_or(|v| v == version)
-        {
-            debug!("Found exact version match");
-            return self
-                .build_resolved_resource(canonical_url, resource_index, ResolutionPath::ExactMatch)
-                .await;
-        }
-
-        // Try to find resource with specific version
+        // One prefix read covers the canonical and its version paths.
+        // A version stated in the requested path can stand in for a missing
+        // business version, but never overrides a contradictory one.
         if let Some(resource_index) = self
             .storage
             .find_by_base_url(canonical_url)
             .await?
             .into_iter()
-            .filter(|item| {
-                item.matches_base(canonical_url) && item.version.as_deref() == Some(version)
+            .filter_map(|item| {
+                let declared = item.version.as_deref();
+                let rank = if item.canonical_url == canonical_url && declared == Some(version) {
+                    3
+                } else if item.canonical_url == versioned_url
+                    && declared.is_none_or(|v| v == version)
+                {
+                    2
+                } else if item.matches_base(canonical_url) && declared == Some(version) {
+                    1
+                } else {
+                    return None;
+                };
+                Some((rank, item))
             })
-            .max_by(|a, b| self.compare_candidates(a, b))
+            .max_by(|(qa, a), (qb, b)| qa.cmp(qb).then_with(|| self.compare_candidates(a, b)))
+            .map(|(_, item)| item)
         {
             return self
                 .build_resolved_resource(canonical_url, resource_index, ResolutionPath::ExactMatch)

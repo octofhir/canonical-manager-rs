@@ -133,10 +133,12 @@ pub mod config_validator;
 pub mod content_hash;
 pub mod domain;
 pub mod error;
+mod frozen;
 #[cfg(feature = "fuzzy-search")]
 #[doc(hidden)]
 #[allow(missing_docs)]
 pub mod fuzzy;
+mod installed;
 #[cfg(feature = "cli")]
 #[doc(hidden)]
 #[allow(missing_docs)]
@@ -382,10 +384,8 @@ impl RebuildPackageInfo {
 
 /// Knobs for [`CanonicalManager::install_packages_batch_with_options`].
 ///
-/// `frozen_lockfile` mirrors pnpm: install proceeds only if the resulting
-/// `(name, version, integrity, dependencies)` set matches the on-disk
-/// `fcm.lock` byte-for-byte. The on-disk lockfile is never mutated in
-/// frozen mode — drift surfaces as
+/// In frozen mode the installed packages must match the graph in `fcm.lock`.
+/// The on-disk lockfile is never mutated. Drift surfaces as
 /// [`error::StorageError::LockfileDrift`].
 #[derive(Debug, Clone, Default)]
 #[allow(missing_docs)]
@@ -907,18 +907,14 @@ impl CanonicalManager {
             }
         };
 
-        // Resolved URL: best-effort guess from the configured primary
-        // registry. The orchestrator may have served the bytes from a
-        // fallback; threading that through requires plumbing the actual
-        // registry URL out of `RegistryClient` (P2 follow-up). For now
-        // record the configured primary so the lockfile is still
-        // human-meaningful.
-        let resolved_url = format!(
-            "{}/{}/{}",
-            self.config.registry.url.trim_end_matches('/'),
-            spec.name,
-            spec.version
-        );
+        // A guessed registry path cannot safely reproduce a frozen install.
+        // Omit authenticated or signed URLs rather than persisting a secret.
+        let resolved_url = download
+            .spec
+            .url
+            .as_deref()
+            .and_then(frozen::public_url)
+            .unwrap_or_default();
 
         let deps: Vec<String> = download
             .metadata
@@ -1025,6 +1021,11 @@ impl CanonicalManager {
                 message: format!("Invalid manifest for local package {name}@{version}: {e}"),
             })
         })?;
+        if manifest.name != name || manifest.version != version {
+            return Err(installed::drift(format!(
+                "Local manifest identity mismatch for {name}@{version}"
+            )));
+        }
         Ok(manifest.dependencies)
     }
 
@@ -1177,8 +1178,13 @@ impl CanonicalManager {
             }
             visited.insert(package_key.clone());
 
-            // Check if already installed
+            // Repair a previous interrupted install even when its root is present.
             if self.has_package_via_store(name, version).await? {
+                for id in self.stored_dependencies(name, version).await? {
+                    let (n, v) = installed::split_id(&id)?;
+                    self.collect_packages_to_install(n, v, to_install, visited)
+                        .await?;
+                }
                 return Ok(());
             }
 
@@ -1343,14 +1349,14 @@ impl CanonicalManager {
     /// [`Self::install_packages_batch`]: any pre-existing `fcm.lock` in the
     /// working directory is refreshed in place after install.
     ///
-    /// With `frozen_lockfile = true` (pnpm semantics):
+    /// With `frozen_lockfile = true` the following checks apply.
     /// 1. an on-disk `fcm.lock` MUST exist under `project_root`
     ///    (defaults to `cwd`); absence is a hard error;
     /// 2. the lockfile is never mutated;
-    /// 3. after install, the in-memory lockfile is compared against the
-    ///    on-disk one — any drift in
-    ///    `(name, version, integrity, dependencies, resolved)` returns
-    ///    [`error::StorageError::LockfileDrift`].
+    /// 3. validate the installed subset and full dependency graph before network access,
+    ///    download missing archives only from locked URLs on configured registries,
+    ///    and verify all hashes and manifests before adding any package to SQLite.
+    ///    Unverifiable sources fail closed. The final store must match the lock.
     #[tracing::instrument(
         name = "manager.install_packages_batch_with_options",
         skip(self, opts),
@@ -1379,17 +1385,7 @@ impl CanonicalManager {
                             .to_string(),
                 })
             })?;
-            if !root.join(store::Lockfile::FILE_NAME).exists() {
-                return Err(FcmError::Storage(
-                    crate::error::StorageError::LockfileDrift {
-                        details: format!(
-                            "{} not found in {} — --frozen-lockfile requires a committed lockfile",
-                            store::Lockfile::FILE_NAME,
-                            root.display()
-                        ),
-                    },
-                ));
-            }
+            return self.install_frozen(&packages, root).await;
         }
 
         info!("Installing {} packages in batch mode", packages.len());
@@ -1403,10 +1399,6 @@ impl CanonicalManager {
         debug!("All packages installed (SQLite auto-indexed)");
 
         if let Some(root) = project_root.as_ref()
-            && opts.frozen_lockfile
-        {
-            self.assert_lockfile_unchanged(root).await?;
-        } else if let Some(root) = project_root.as_ref()
             && root.join(store::Lockfile::FILE_NAME).exists()
         {
             if let Err(e) = self.write_lockfile(root).await {
@@ -1835,7 +1827,16 @@ impl CanonicalManager {
                     );
                     continue;
                 }
-                linker.materialise(blob, &staging.join(relative)).await?;
+                // Local package directories may have supplied resources at their root.
+                // The published layout always keeps them beside package/package.json.
+                let target = if relative.components().count() == 1
+                    && relative.extension().is_some_and(|ext| ext == "json")
+                {
+                    staging.join("package").join(relative)
+                } else {
+                    staging.join(relative)
+                };
+                linker.materialise(blob, &target).await?;
             }
             // Installs made before the manifest was stored have resources only.
             let manifest = staging.join("package").join("package.json");
@@ -1941,6 +1942,11 @@ impl CanonicalManager {
             if self.storage.has_package(name, version).await? {
                 debug!("Package {} already installed in storage", package_key);
                 installed.insert(package_key);
+                for id in self.stored_dependencies(name, version).await? {
+                    let (n, v) = installed::split_id(&id)?;
+                    self.install_package_simple_recursive(n, v, installed)
+                        .await?;
+                }
                 return Ok(());
             }
             debug!(
@@ -1985,8 +1991,10 @@ impl CanonicalManager {
                     "Package installed by another process while waiting for install lock: {}",
                     package_key
                 );
-                installed.insert(package_key);
-                return Ok(());
+                drop(install_lock);
+                return self
+                    .install_package_simple_recursive(name, version, installed)
+                    .await;
             }
 
             let spec = crate::config::PackageSpec {
@@ -2175,6 +2183,11 @@ impl CanonicalManager {
             if self.has_package_via_store(name, version).await? {
                 debug!("Package already installed in storage: {}", package_key);
                 installed.insert(package_key);
+                for id in self.stored_dependencies(name, version).await? {
+                    let (n, v) = installed::split_id(&id)?;
+                    self.install_package_with_dependencies(n, v, None, installed)
+                        .await?;
+                }
                 return Ok(());
             }
 
@@ -2223,8 +2236,10 @@ impl CanonicalManager {
                     "Package installed by another process while waiting for install lock: {}",
                     package_key
                 );
-                installed.insert(package_key);
-                return Ok(());
+                drop(install_lock);
+                return self
+                    .install_package_with_dependencies(name, version, url, installed)
+                    .await;
             }
 
             let spec = PackageSpec {
@@ -2340,6 +2355,11 @@ impl CanonicalManager {
                 #[cfg(feature = "cli")]
                 Progress::step(&format!("✓ Package already installed: {package_key}"));
                 installed.insert(package_key);
+                for id in self.stored_dependencies(name, version).await? {
+                    let (n, v) = installed::split_id(&id)?;
+                    self.install_package_with_dependencies_and_progress(n, v, installed, progress)
+                        .await?;
+                }
                 return Ok(());
             }
 
@@ -2389,8 +2409,12 @@ impl CanonicalManager {
                 );
                 #[cfg(feature = "cli")]
                 Progress::step(&format!("✓ Package already installed: {package_key}"));
-                installed.insert(package_key);
-                return Ok(());
+                drop(install_lock);
+                return self
+                    .install_package_with_dependencies_and_progress(
+                        name, version, installed, progress,
+                    )
+                    .await;
             }
 
             #[cfg(feature = "cli")]
@@ -2697,32 +2721,36 @@ impl CanonicalManager {
             // Try to fetch real provenance; fall back to placeholders.
             // Returns `None` for both "no SQLite feature" and "no
             // provenance row" (custom backend or pre-P2 install).
-            let provenance = self.lockfile_provenance_for(&p.name, &p.version).await;
+            let provenance = self.lockfile_provenance_for(&p.name, &p.version).await?;
 
-            let (resolved, integrity, deps, fhir_version) = match provenance {
+            let (resolved, integrity, mut deps, fhir_version) = match provenance {
                 Some((resolved_url, integrity, dependencies, fhir_v)) => (
                     resolved_url,
                     integrity,
                     dependencies,
                     fhir_v.unwrap_or_else(|| p.fhir_version.clone()),
                 ),
+                // No guessed download endpoint for local or legacy packages.
                 None => (
-                    format!(
-                        "{}/{}/{}",
-                        self.config.registry.url.trim_end_matches('/'),
-                        p.name,
-                        p.version
-                    ),
-                    // Empty SRI is the sentinel that this entry has no
-                    // recorded integrity. `--frozen-lockfile` (P2
-                    // follow-up) refuses to verify empties and forces a
-                    // re-resolve, which then populates real hashes.
+                    String::new(),
                     String::new(),
                     Vec::new(),
                     p.fhir_version.clone(),
                 ),
             };
-
+            #[cfg(feature = "sqlite")]
+            if let Some(sqlite) = self.storage.sqlite_backend() {
+                let manifest = sqlite.package_manifest(&p.name, &p.version).await?;
+                deps.extend(
+                    manifest
+                        .dependencies
+                        .into_iter()
+                        .map(|(n, v)| format!("{n}@{v}")),
+                );
+            }
+            deps.sort_unstable();
+            deps.dedup();
+            let resolved = frozen::public_url(&resolved).unwrap_or_default();
             lock.upsert(store::LockedPackage {
                 name: p.name.clone(),
                 version: p.version.clone(),
@@ -2745,19 +2773,19 @@ impl CanonicalManager {
         &self,
         name: &str,
         version: &str,
-    ) -> Option<(String, String, Vec<String>, Option<String>)> {
-        let sqlite = self.storage.sqlite_backend()?;
-        let prov = sqlite
-            .get_install_provenance(name, version)
-            .await
-            .ok()
-            .flatten()?;
-        Some((
+    ) -> Result<Option<(String, String, Vec<String>, Option<String>)>> {
+        let Some(sqlite) = self.storage.sqlite_backend() else {
+            return Ok(None);
+        };
+        let Some(prov) = sqlite.get_install_provenance(name, version).await? else {
+            return Ok(None);
+        };
+        Ok(Some((
             prov.resolved_url,
             prov.integrity,
             prov.dependencies,
             prov.fhir_version,
-        ))
+        )))
     }
 
     #[cfg(not(feature = "sqlite"))]
@@ -2765,8 +2793,8 @@ impl CanonicalManager {
         &self,
         _name: &str,
         _version: &str,
-    ) -> Option<(String, String, Vec<String>, Option<String>)> {
-        None
+    ) -> Result<Option<(String, String, Vec<String>, Option<String>)>> {
+        Ok(None)
     }
 
     /// Write `fcm.lock` into `project_root` using [`Self::build_lockfile`].
@@ -2777,6 +2805,7 @@ impl CanonicalManager {
     /// bytes.
     pub async fn write_lockfile(&self, project_root: &std::path::Path) -> Result<()> {
         let mut lock = self.build_lockfile().await?;
+        installed::check_graph(&lock)?;
         lock.save(project_root).await?;
         Ok(())
     }
@@ -2792,10 +2821,15 @@ impl CanonicalManager {
     ///
     /// Does not write to disk.
     pub async fn assert_lockfile_unchanged(&self, project_root: &std::path::Path) -> Result<()> {
+        if !project_root.join(store::Lockfile::FILE_NAME).is_file() {
+            return Err(installed::drift("Missing fcm.lock"));
+        }
         let mut current = self.build_lockfile().await?;
+        installed::check_graph(&current)?;
         current.canonicalise();
 
         let mut on_disk = store::Lockfile::load_or_empty(project_root).await?;
+        installed::check_graph(&on_disk)?;
         on_disk.canonicalise();
 
         use std::collections::BTreeMap;
@@ -2814,10 +2848,7 @@ impl CanonicalManager {
                         ));
                     }
                     if got.resolved != want.resolved {
-                        diffs.push(format!(
-                            "{}@{}: resolved {} != {}",
-                            k.0, k.1, want.resolved, got.resolved
-                        ));
+                        diffs.push(format!("{}@{}: resolved URL differs", k.0, k.1));
                     }
                     if got.dependencies != want.dependencies {
                         diffs.push(format!(
@@ -3356,10 +3387,9 @@ impl CanonicalManager {
         if let Some(expected_id) = package_id {
             let actual_id = format!("{}@{}", manifest.name, manifest.version);
             if expected_id != actual_id {
-                warn!(
-                    "Package ID mismatch: expected {}, got {}",
-                    expected_id, actual_id
-                );
+                return Err(crate::installed::drift(format!(
+                    "Local manifest identity mismatch for {expected_id}"
+                )));
             }
         }
 

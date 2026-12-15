@@ -475,3 +475,55 @@ async fn legacy_manifest_releases_survive_local_loading_and_versioned_resolution
         assert_eq!(resource.package_info.fhir_version, expected);
     }
 }
+
+#[tokio::test]
+async fn local_manifest_edges_survive_materialisation_and_lock_checks() {
+    let root = TempDir::new().unwrap();
+    let manager = CanonicalManager::new(FcmConfig::test_config(root.path()))
+        .await
+        .unwrap();
+    let source = create_test_package_dir(root.path(), "local.ig", "1.0.0").await;
+    let path = source.join("package.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).await.unwrap()).unwrap();
+    manifest["dependencies"]["local.dep"] = "1.0.0".into();
+    fs::write(path, manifest.to_string()).await.unwrap();
+    assert!(
+        manager
+            .load_from_directory(&source, Some("wrong.ig@1.0.0"))
+            .await
+            .is_err()
+    );
+    manager.load_from_directory(&source, None).await.unwrap();
+    let layout = manager.package_dir("local.ig", "1.0.0").await.unwrap();
+    assert!(
+        layout
+            .join("package/StructureDefinition-custom-patient.json")
+            .is_file()
+    );
+    assert!(
+        manager
+            .assert_package_complete("local.ig", "1.0.0")
+            .await
+            .is_err()
+    );
+    assert!(manager.assert_store_complete().await.is_err());
+    let dep = create_test_package_dir(root.path(), "local.dep", "1.0.0").await;
+    manager.load_from_directory(&dep, None).await.unwrap();
+    manager
+        .assert_package_complete("local.ig", "1.0.0")
+        .await
+        .unwrap();
+    manager.assert_store_complete().await.unwrap();
+    manager.write_lockfile(root.path()).await.unwrap();
+    manager
+        .assert_lockfile_unchanged(root.path())
+        .await
+        .unwrap();
+    let lock = octofhir_canonical_manager::store::Lockfile::load_or_empty(root.path())
+        .await
+        .unwrap();
+    let entry = lock.packages.iter().find(|p| p.name == "local.ig").unwrap();
+    assert_eq!(entry.dependencies, ["local.dep@1.0.0"]);
+    assert!(entry.integrity.is_empty() && entry.resolved.is_empty());
+}

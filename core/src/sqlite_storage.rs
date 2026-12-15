@@ -1277,6 +1277,44 @@ impl SqliteStorage {
         Ok((blob.as_hex().to_string(), bytes.len() as u64))
     }
 
+    /// Read one manifest without enumerating or materialising all resource files.
+    pub(crate) async fn package_manifest(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<crate::package::PackageManifest> {
+        use crate::installed::drift;
+        let id = format!("{name}@{version}");
+        let (pkg, ver) = (name.to_owned(), version.to_owned());
+        let hex: Option<String> = self
+            .with_connection(move |conn| {
+                conn.query_row(
+                    "SELECT f.blob_hash FROM package_files f JOIN packages p ON f.package_id=p.rowid
+                     WHERE p.name=?1 AND p.version=?2 AND f.file_path=?3",
+                    rusqlite::params![pkg, ver, MANIFEST_PATH],
+                    |row| row.get(0),
+                ).optional()
+            })
+            .await?;
+        let hash = BlobHash::from_hex(
+            hex.ok_or_else(|| drift(format!("Missing stored manifest for {id}")))?,
+        );
+        let bytes = tokio::fs::read(self.file_cas.path_for(&hash))
+            .await
+            .map_err(|_| drift(format!("Cannot read stored manifest for {id}")))?;
+        if BlobHash::from_bytes(&bytes) != hash {
+            return Err(drift(format!(
+                "Stored manifest integrity mismatch for {id}"
+            )));
+        }
+        let manifest: crate::package::PackageManifest = serde_json::from_slice(&bytes)
+            .map_err(|_| drift(format!("Invalid stored manifest for {id}")))?;
+        if manifest.name != name || manifest.version != version {
+            return Err(drift(format!("Stored manifest identity mismatch for {id}")));
+        }
+        Ok(manifest)
+    }
+
     /// The files of an installed package as stored in the file CAS: each file's path inside
     /// the package folder (`package/Patient-example.json`) and the blob holding its bytes.
     /// `None` when the package is not installed.

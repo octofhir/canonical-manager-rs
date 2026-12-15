@@ -69,9 +69,8 @@ pub struct LockfileMeta {
 pub struct LockedPackage {
     pub name: String,
     pub version: String,
-    /// Exact registry URL the tarball was downloaded from on lock
-    /// creation. Re-installs hit this URL first; falling through the
-    /// configured fallback chain only on failure.
+    /// Exact public tarball URL, or an empty string for unverifiable sources.
+    /// Frozen downloads cannot redirect, look up metadata or switch registries.
     pub resolved: String,
     /// SRI string `sha512-<base64>` over the tarball bytes.
     pub integrity: String,
@@ -164,6 +163,15 @@ impl Lockfile {
     /// serialising; writes via tmp + rename so the on-disk file is
     /// either fully old or fully new.
     pub async fn save(&mut self, project_root: &Path) -> Result<()> {
+        if self
+            .packages
+            .iter()
+            .any(|p| !p.resolved.is_empty() && crate::frozen::public_url(&p.resolved).is_none())
+        {
+            return Err(crate::installed::drift(
+                "Refusing to write a private or invalid source URL into fcm.lock",
+            ));
+        }
         self.canonicalise();
         let body = toml::to_string_pretty(self).map_err(FcmError::TomlSer)?;
 

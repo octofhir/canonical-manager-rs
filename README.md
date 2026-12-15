@@ -291,11 +291,20 @@ clean project store and run the following from the same project directory.
 octofhir-fcm install --all --frozen-lockfile
 ```
 
-The command requires `fcm.lock` in the working directory. It installs the
-configured packages, then checks the installed set, versions, integrity
-metadata, source URLs, dependencies and FHIR versions against the lockfile.
-It can download packages and change local storage even when verification
-fails. It leaves the lockfile unchanged.
+The command checks the entire committed graph and installed subset before
+downloading anything. Missing packages must belong to the requested graph.
+It downloads each archive directly from the public URL pinned in the lock,
+under a configured registry, without metadata requests or redirects.
+All missing archives must pass SHA-512, identity, FHIR release and dependency
+checks before the packages enter the SQLite store. Frozen installs leave
+`fcm.lock` unchanged.
+
+For a clean restore, generate the lock with 0.2.18 or later. Earlier versions
+may have recorded a guessed endpoint. Missing local overrides, private URLs,
+signed query strings and custom stores cannot be restored this way. Existing
+local entries can be checked against their stored manifests without HTTP.
+The library exposes `assert_package_complete(name, version)` for one installed
+graph and `assert_store_complete()` for the whole SQLite store.
 
 If CI reports an unexpected package, use `octofhir-fcm list` to check for
 leftovers in a restored store. With the example configuration, cache

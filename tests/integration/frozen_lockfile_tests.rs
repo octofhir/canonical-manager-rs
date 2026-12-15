@@ -204,3 +204,256 @@ async fn frozen_install_fails_when_lockfile_missing() {
         "frozen install must abort before downloading anything"
     );
 }
+
+use crate::common::{MockPackageData, MockRegistry, should_skip_net};
+use octofhir_canonical_manager::store::{LockedPackage, Lockfile};
+
+const CHILD: &str = "test.child";
+
+fn frozen(root: &std::path::Path) -> InstallOptions {
+    InstallOptions {
+        frozen_lockfile: true,
+        project_root: Some(root.to_path_buf()),
+    }
+}
+
+async fn graph_registry(with_child: bool) -> MockRegistry {
+    let mut registry = MockRegistry::new().await;
+    registry.add_package(
+        MockPackageData::new(PACKAGE, VERSION)
+            .with_dependencies([(CHILD.to_string(), VERSION.to_string())].into()),
+    );
+    if with_child {
+        registry.add_package(MockPackageData::new(CHILD, VERSION));
+    }
+    registry.setup_mocks().await;
+    registry
+}
+
+#[tokio::test]
+async fn frozen_replay_fetches_only_locked_tarballs() {
+    if should_skip_net() {
+        return;
+    }
+    let registry = graph_registry(true).await;
+    let source = setup_test_env();
+    let manager = CanonicalManager::new(config_with_registry(source.path(), registry.url()))
+        .await
+        .unwrap();
+    manager.install_packages_batch(one_spec()).await.unwrap();
+    manager.write_lockfile(source.path()).await.unwrap();
+    let bytes = std::fs::read(source.path().join("fcm.lock")).unwrap();
+    let count = registry.received_requests().await.len();
+    let empty = setup_test_env();
+    let fresh = CanonicalManager::new(config_with_registry(empty.path(), registry.url()))
+        .await
+        .unwrap();
+    fresh
+        .install_packages_batch_with_options(one_spec(), frozen(source.path()))
+        .await
+        .unwrap();
+    fresh
+        .assert_package_complete(PACKAGE, VERSION)
+        .await
+        .unwrap();
+    fresh.assert_store_complete().await.unwrap();
+    fresh
+        .assert_lockfile_unchanged(source.path())
+        .await
+        .unwrap();
+    assert_eq!(
+        bytes,
+        std::fs::read(source.path().join("fcm.lock")).unwrap()
+    );
+    let requests = registry.received_requests().await;
+    let mut paths: Vec<_> = requests[count..].iter().map(|r| r.url.path()).collect();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        ["/-/test.child-1.0.0.tgz", "/-/test.package-1.0.0.tgz"]
+    );
+}
+
+#[tokio::test]
+async fn non_frozen_retry_repairs_a_missing_dependency() {
+    if should_skip_net() {
+        return;
+    }
+    let mut registry = graph_registry(false).await;
+    let temp = setup_test_env();
+    let manager = CanonicalManager::new(config_with_registry(temp.path(), registry.url()))
+        .await
+        .unwrap();
+    assert!(manager.install_packages_batch(one_spec()).await.is_err());
+    assert!(
+        manager
+            .assert_package_complete(PACKAGE, VERSION)
+            .await
+            .is_err()
+    );
+    assert!(manager.assert_store_complete().await.is_err());
+    assert!(manager.write_lockfile(temp.path()).await.is_err());
+    assert!(!temp.path().join("fcm.lock").exists());
+    registry.add_package(MockPackageData::new(CHILD, VERSION));
+    registry.setup_mocks().await;
+    manager.install_packages_batch(one_spec()).await.unwrap();
+    manager
+        .assert_package_complete(PACKAGE, VERSION)
+        .await
+        .unwrap();
+    manager.assert_store_complete().await.unwrap();
+    assert_eq!(manager.list_packages().await.unwrap().len(), 2);
+}
+
+fn pin(name: &str, url: String, data: &[u8]) -> LockedPackage {
+    LockedPackage {
+        name: name.to_owned(),
+        version: VERSION.into(),
+        resolved: url,
+        integrity: Lockfile::compute_integrity(data),
+        dependencies: vec![],
+        fhir_version: Some("4.0.1".into()),
+    }
+}
+
+#[tokio::test]
+async fn frozen_rejects_invalid_graph_before_any_network_or_store_changes() {
+    if should_skip_net() {
+        return;
+    }
+    let temp = setup_test_env();
+    let registry = graph_registry(true).await;
+    let manager = CanonicalManager::new(config_with_registry(temp.path(), registry.url()))
+        .await
+        .unwrap();
+    let mut original = Lockfile::empty();
+    let mut root = pin(PACKAGE, format!("{}root", registry.url()), b"root");
+    root.dependencies.push(format!("{CHILD}@{VERSION}"));
+    original.packages.push(root.clone());
+    original
+        .packages
+        .push(pin(CHILD, format!("{}child", registry.url()), b"child"));
+    for case in [
+        "duplicate",
+        "dangling",
+        "missing root",
+        "integrity",
+        "other origin",
+        "signed URL",
+        "credentials",
+        "unrelated",
+    ] {
+        let mut lock = original.clone();
+        match case {
+            "duplicate" => lock.packages.push(root.clone()),
+            "dangling" => {
+                lock.packages.pop();
+            }
+            "missing root" => {
+                lock.packages.remove(0);
+            }
+            "integrity" => lock.packages[1].integrity.clear(),
+            "other origin" => lock.packages[1].resolved = "http://127.0.0.1:1/elsewhere".into(),
+            "signed URL" => lock.packages[1].resolved.push_str("?token=secret"),
+            "credentials" => {
+                lock.packages[1].resolved = lock.packages[1]
+                    .resolved
+                    .replace("http://", "http://user:secret@")
+            }
+            "unrelated" => lock.packages[0].dependencies.clear(),
+            _ => unreachable!(),
+        }
+        if matches!(case, "signed URL" | "credentials") {
+            assert!(lock.save(temp.path()).await.is_err());
+            std::fs::write(
+                temp.path().join("fcm.lock"),
+                toml::to_string(&lock).unwrap(),
+            )
+            .unwrap();
+        } else {
+            lock.save(temp.path()).await.unwrap();
+        }
+        let err = manager
+            .install_packages_batch_with_options(one_spec(), frozen(temp.path()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, FcmError::Storage(StorageError::LockfileDrift { .. })),
+            "{case}: {err}"
+        );
+        assert!(!err.to_string().contains("secret"));
+        assert!(registry.received_requests().await.is_empty(), "{case}");
+        assert!(manager.list_packages().await.unwrap().is_empty());
+    }
+}
+
+fn tarball(name: &str, version: &str, dependencies: serde_json::Value) -> Vec<u8> {
+    use flate2::{Compression, write::GzEncoder};
+    let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let manifest = serde_json::json!({"name":name,"version":version,"dependencies":dependencies,"fhirVersions":["4.0.1"]});
+    let bytes = serde_json::to_vec(&manifest).unwrap();
+    let mut header = tar::Header::new_gnu();
+    header.set_size(bytes.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    tar.append_data(&mut header, "package/package.json", &bytes[..])
+        .unwrap();
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+#[tokio::test]
+async fn frozen_verifies_all_archives_before_committing_any_package() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+    if should_skip_net() {
+        return;
+    }
+    for case in ["digest", "identity", "version", "edge", "redirect"] {
+        let registry = MockServer::start().await;
+        let temp = setup_test_env();
+        let manager = CanonicalManager::new(config_with_registry(temp.path(), registry.uri()))
+            .await
+            .unwrap();
+        let child = tarball(CHILD, VERSION, serde_json::json!({}));
+        let root = tarball(
+            if case == "identity" { "other" } else { PACKAGE },
+            if case == "version" { "2.0.0" } else { VERSION },
+            serde_json::json!({"test.child":if case=="edge" {"2.0.0"} else {VERSION}}),
+        );
+        let mut lock = Lockfile::empty();
+        lock.packages
+            .push(pin(CHILD, format!("{}/child", registry.uri()), &child));
+        let mut parent = pin(PACKAGE, format!("{}/root", registry.uri()), &root);
+        parent.dependencies.push(format!("{CHILD}@{VERSION}"));
+        lock.packages.push(parent);
+        lock.save(temp.path()).await.unwrap();
+        Mock::given(path("/child"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(child))
+            .mount(&registry)
+            .await;
+        let response = match case {
+            "digest" => ResponseTemplate::new(200).set_body_bytes(b"changed".to_vec()),
+            "redirect" => ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/unlocked", registry.uri())),
+            _ => ResponseTemplate::new(200).set_body_bytes(root),
+        };
+        Mock::given(path("/root"))
+            .respond_with(response)
+            .mount(&registry)
+            .await;
+        let err = manager
+            .install_packages_batch_with_options(one_spec(), frozen(temp.path()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, FcmError::Storage(StorageError::LockfileDrift { .. })),
+            "{case}: {err}"
+        );
+        let requests = registry.received_requests().await.unwrap();
+        assert_eq!(
+            requests.iter().map(|r| r.url.path()).collect::<Vec<_>>(),
+            ["/child", "/root"],
+            "{case}"
+        );
+        assert!(manager.list_packages().await.unwrap().is_empty(), "{case}");
+    }
+}

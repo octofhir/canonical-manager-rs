@@ -936,7 +936,10 @@ impl RegistryClient {
                         progress.on_complete();
                     }
                     return Ok(PackageDownload {
-                        spec: spec.clone(),
+                        spec: PackageSpec {
+                            url: Some(download_url),
+                            ..spec.clone()
+                        },
                         file_path,
                         metadata,
                     });
@@ -1128,7 +1131,10 @@ impl RegistryClient {
         debug!("Package stored in CAS: {}", cas_path.display());
 
         Ok(PackageDownload {
-            spec: spec.clone(),
+            spec: PackageSpec {
+                url: Some(download_url),
+                ..spec.clone()
+            },
             file_path,
             metadata,
         })
@@ -1219,7 +1225,7 @@ impl RegistryClient {
     /// Falls back to byte-copy via `store_in_cas_bytes` only on
     /// filesystems that reject both reflink and hardlink (e.g. across a
     /// FUSE boundary).
-    async fn store_in_cas(&self, file_path: &PathBuf) -> Result<PathBuf> {
+    pub(crate) async fn store_in_cas(&self, file_path: &PathBuf) -> Result<PathBuf> {
         match self
             .cas
             .store_from_path(file_path, ContentType::Package)

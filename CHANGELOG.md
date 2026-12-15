@@ -6,8 +6,23 @@ versioning follows [Semver](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.18] — 2026-12-15
+
+### Added
+
+- Check a single installed dependency graph with `assert_package_complete`
+  or the entire SQLite store with `assert_store_complete`, without network access.
+
 ### Fixed
 
+- Verify the full frozen graph and installed subset before fetching archives.
+  Download only pinned URLs under configured registries, without redirects or
+  live metadata. Verify every missing archive and manifest before inserting
+  packages. New locks record the actual public artifact URL. Regenerate old
+  locks in a clean store if they contain a guessed endpoint.
+- Retry missing transitive dependencies of already installed roots.
+  Refuse lockfile writes for incomplete graphs and retain local manifest edges.
+  Materialise flat local resources alongside the package manifest.
 - Terminate cyclic dependency walks through local overrides and registry
   packages. Release a package's install lock before visiting its dependencies.
 - Use local manifests for CLI progress counts and load local overrides in

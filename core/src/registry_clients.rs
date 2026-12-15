@@ -49,7 +49,7 @@ use crate::registry::{DownloadProgress, PackageDownload, PackageInfo, RegistryCl
 /// Hard cap on tarball size for streaming downloads. Mirrors the value in
 /// `crate::registry` — kept in sync manually because the legacy const is
 /// `pub(crate)`-private.
-const MAX_TARBALL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const MAX_TARBALL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 use async_trait::async_trait;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -394,7 +394,10 @@ impl FhirRegistryClient for Packages2Client {
                 p.on_complete();
             }
             return Ok(PackageDownload {
-                spec: spec.clone(),
+                spec: PackageSpec {
+                    url: Some(format!("{}/{}/{}", self.base, spec.name, spec.version)),
+                    ..spec.clone()
+                },
                 file_path,
                 metadata: crate::registry::PackageMetadata {
                     name: spec.name.clone(),
@@ -474,7 +477,10 @@ impl FhirRegistryClient for Packages2Client {
         }
 
         Ok(PackageDownload {
-            spec: spec.clone(),
+            spec: PackageSpec {
+                url: Some(format!("{}/{}/{}", self.base, spec.name, spec.version)),
+                ..spec.clone()
+            },
             file_path,
             metadata: crate::registry::PackageMetadata {
                 name: spec.name.clone(),
@@ -690,7 +696,10 @@ impl FhirRegistryClient for GetIgRegistryClient {
         }
 
         Ok(PackageDownload {
-            spec: spec.clone(),
+            spec: PackageSpec {
+                url: Some(tarball_url),
+                ..spec.clone()
+            },
             file_path,
             metadata: crate::registry::PackageMetadata {
                 name: spec.name.clone(),

@@ -1,6 +1,6 @@
 [package]
 name = "octofhir-canonical-core"
-version = "0.2.17"
+version = "0.2.18"
 edition = "2024"
 description = "Offline FHIR package storage, canonical resolution and optional HTTP adapters"
 license = "MIT OR Apache-2.0"
@@ -11,6 +11,7 @@ categories = ["science", "web-programming", "command-line-utilities"]
 exclude = ["CLAUDE.md", ".github/", "rust-toolchain.toml"]
 
 [dependencies]
+tempfile = { version = "3", optional = true }
 # Async runtime
 tokio = { version = "1.0", features = ["fs", "io-util", "rt", "sync", "time"] }
 
@@ -105,7 +106,7 @@ rustix = { version = "1", features = ["fs"], optional = true }
 
 [features]
 default = []
-http = ["dep:reqwest", "dep:sha1", "dep:rand", "dep:urlencoding"]
+http = ["dep:tempfile", "dep:reqwest", "dep:sha1", "dep:rand", "dep:urlencoding"]
 sqlite = ["deadpool-sqlite", "rusqlite", "dep:rustix"]
 cli = ["http","sqlite", "clap", "colored", "dep:tracing-subscriber", "tokio/macros", "tokio/rt-multi-thread"]
 fuzzy-search = []

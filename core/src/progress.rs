@@ -237,6 +237,10 @@ impl InstallProgressContext {
         self.emit(InstallEvent::Started { total_packages });
     }
 
+    pub(crate) fn extend_total(&mut self, additional: usize) {
+        self.total_packages += additional;
+    }
+
     pub fn resolving_dependencies(&self, package: &str, version: &str) {
         self.emit(InstallEvent::ResolvingDependencies {
             package: package.to_string(),

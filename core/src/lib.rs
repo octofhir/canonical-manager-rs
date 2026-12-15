@@ -1144,18 +1144,28 @@ impl CanonicalManager {
         ctx.dependencies_resolved(package_names);
         ctx.started(to_install.len());
 
-        // Reset installed set for actual installation tracking
-        installed.clear();
-
-        // Phase 2: Install each package with progress
-        for (pkg_name, pkg_version) in to_install {
+        // The registry plan may be incomplete. Expand it after each archive,
+        // including any already-installed or local subgraphs reached this way.
+        let mut planned = installed;
+        let mut installed = HashSet::new();
+        let mut pending = std::collections::VecDeque::from(to_install);
+        while let Some((pkg_name, pkg_version)) = pending.pop_front() {
+            let mut dependencies = Vec::new();
             self.install_single_package_with_progress(
                 &pkg_name,
                 &pkg_version,
                 &mut ctx,
                 &mut installed,
+                &mut dependencies,
             )
             .await?;
+            let mut extra = Vec::new();
+            for (n, v) in dependencies {
+                self.collect_packages_to_install(&n, &v, &mut extra, &mut planned)
+                    .await?;
+            }
+            ctx.extend_total(extra.len());
+            pending.extend(extra);
         }
 
         ctx.completed();
@@ -1210,6 +1220,7 @@ impl CanonicalManager {
         version: &str,
         ctx: &mut crate::progress::InstallProgressContext,
         installed: &mut HashSet<String>,
+        dependencies: &mut Vec<(String, String)>,
     ) -> Result<()> {
         let package_key = format!("{name}@{version}");
 
@@ -1278,6 +1289,7 @@ impl CanonicalManager {
                 ctx.error(Some(name), Some(version), &e.to_string());
             })?;
 
+        *dependencies = installed::archive_dependencies(&download, &extracted)?;
         let resource_count = extracted.resources.len();
         ctx.extracted(name, version, resource_count);
 
@@ -1496,9 +1508,7 @@ impl CanonicalManager {
 
         for spec in &packages {
             if spec.url.is_some() {
-                // URL-pinned package: no registry metadata to walk. Treat as
-                // a leaf and skip dependency resolution. Callers that need
-                // deps for a URL package must pass them explicitly.
+                // URL-pinned packages expose their dependencies only after extraction.
                 let key = format!("{}@{}", spec.name, spec.version);
                 if visited.insert(key) {
                     all_packages.push((spec.name.clone(), spec.version.clone()));
@@ -1661,6 +1671,11 @@ impl CanonicalManager {
         info!("Stage 3: Storing {} packages in database", results.len());
         let store_start = std::time::Instant::now();
 
+        let mut dependencies = std::collections::BTreeSet::new();
+        for (download, package) in &results {
+            dependencies.extend(installed::archive_dependencies(download, package)?);
+        }
+
         // Split tuples: extracted goes to the batch insert, downloads
         // are kept for post-insert provenance.
         let (downloads_for_provenance, extracted): (
@@ -1692,6 +1707,10 @@ impl CanonicalManager {
         }
 
         let store_duration = store_start.elapsed();
+        for (n, v) in dependencies {
+            self.install_package_with_dependencies(&n, &v, None, &mut visited)
+                .await?;
+        }
         info!(
             "Stage 3/3 completed: Stored {} packages in {:?}",
             extracted_count, store_duration
@@ -1771,10 +1790,13 @@ impl CanonicalManager {
             .storage
             .packages_dir
             .join(format!("{name}-{version}"));
-        if tokio::fs::try_exists(folder.join("package").join("package.json"))
-            .await
-            .unwrap_or(false)
-        {
+        // An in-memory extraction leaves metadata on disk, but resources
+        // only in SQLite's file store. A manifest alone proves no completeness.
+        #[cfg(feature = "sqlite")]
+        let has_files = self.storage.sqlite_backend().is_some() && self.pkg_store_dyn.is_none();
+        #[cfg(not(feature = "sqlite"))]
+        let has_files = false;
+        if !has_files && tokio::fs::try_exists(folder.join("package/package.json")).await? {
             return Ok(folder);
         }
         self.lay_out_package(name, version, &folder).await?;
@@ -1806,14 +1828,20 @@ impl CanonicalManager {
             }));
         }
 
-        // Lay the folder out next to its final place, then move it there, so a reader never
-        // sees half a package.
-        let staging = folder.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+        // Complete an existing extraction in place, preserving its published
+        // metadata and auxiliary files. Stage new layouts before publishing.
+        let existing = tokio::fs::try_exists(folder.join("package/package.json")).await?;
+        let staging = if existing {
+            folder.to_path_buf()
+        } else {
+            folder.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()))
+        };
         let blobs = storage.file_cas().paths().blobs();
         let linker = self
             .linker_for(&blobs, &self.config.storage.packages_dir)
             .await?;
         let laid_out = async {
+            let mut checked_dirs = HashSet::new();
             for (relative, blob) in &files {
                 let relative = std::path::Path::new(relative);
                 if relative.is_absolute()
@@ -1836,6 +1864,25 @@ impl CanonicalManager {
                 } else {
                     staging.join(relative)
                 };
+                if existing {
+                    // Do not follow links while repairing a pre-existing extraction.
+                    for part in target.ancestors().take_while(|p| p.starts_with(folder)) {
+                        if part != target && !checked_dirs.insert(part.to_owned()) {
+                            break;
+                        }
+                        match tokio::fs::symlink_metadata(part).await {
+                            Ok(m) if m.is_symlink() => {
+                                return Err(std::io::Error::other(
+                                    "Symlink in installed package directory",
+                                )
+                                .into());
+                            }
+                            Ok(_) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => return Err(e.into()),
+                        }
+                    }
+                }
                 linker.materialise(blob, &target).await?;
             }
             // Installs made before the manifest was stored have resources only.
@@ -1848,6 +1895,9 @@ impl CanonicalManager {
             Ok::<_, FcmError>(())
         }
         .await;
+        if existing {
+            return laid_out;
+        }
         if let Err(e) = laid_out {
             let _ = tokio::fs::remove_dir_all(&staging).await;
             return Err(e);
@@ -2021,7 +2071,7 @@ impl CanonicalManager {
             // Keep dependency-first ordering without holding one package's lock
             // while waiting for another (e.g. simultaneous A → B and B → A).
             installed.insert(package_key.clone());
-            let _install_lock = if dependencies.is_empty() {
+            let final_lock = if dependencies.is_empty() {
                 install_lock
             } else {
                 drop(install_lock);
@@ -2042,6 +2092,8 @@ impl CanonicalManager {
             // extract consumes the original `download`.
             let download_for_provenance = download.clone();
             let extracted = extractor.extract_package(download).await?;
+            let dependencies =
+                installed::archive_dependencies(&download_for_provenance, &extracted)?;
             debug!("Package {} extracted successfully", package_key);
 
             // Add to storage (simplified - no complex indexing)
@@ -2057,6 +2109,14 @@ impl CanonicalManager {
 
             self.record_provenance_after_install(&spec, &download_for_provenance)
                 .await;
+
+            drop(extracted);
+            drop(download_for_provenance);
+            drop(final_lock);
+            for (n, v) in dependencies {
+                self.install_package_simple_recursive(&n, &v, installed)
+                    .await?;
+            }
 
             info!(
                 "Package {} installed successfully (simplified mode)",
@@ -2251,13 +2311,14 @@ impl CanonicalManager {
 
             // Download package and get metadata
             let download = self.registry_download(&spec).await?;
-            let dependencies = download.metadata.dependencies.clone();
             // Snapshot download for provenance recording after add_package.
             let download_for_provenance = download.clone();
 
             // Extract package
             let extractor = self.build_extractor(self.config.storage.cache_dir.clone());
             let extracted = extractor.extract_package(download).await?;
+            let dependencies =
+                installed::archive_dependencies(&download_for_provenance, &extracted)?;
 
             // Move extracted package to packages directory
             let package_dir = self
@@ -2311,6 +2372,8 @@ impl CanonicalManager {
             self.record_provenance_after_install(&spec, &download_for_provenance)
                 .await;
 
+            drop(updated_extracted);
+            drop(download_for_provenance);
             drop(install_lock);
 
             // Mark as installed
@@ -2433,13 +2496,13 @@ impl CanonicalManager {
             let download = self
                 .registry_download_with_progress(&spec, Some(&stream_progress))
                 .await?;
-            let dependencies = download.metadata.dependencies.clone();
 
             // Extract package
             #[cfg(feature = "cli")]
             Progress::step(&format!("Extracting {package_key}"));
             let extractor = self.build_extractor(self.config.storage.cache_dir.clone());
             let extracted = extractor.extract_package(download.clone()).await?;
+            let dependencies = installed::archive_dependencies(&download, &extracted)?;
 
             // Move extracted package to packages directory
             let package_dir = self
@@ -2497,6 +2560,8 @@ impl CanonicalManager {
             // optional cross-tool FHIR cache and the source for fcm.lock.
             self.record_provenance_after_install(&spec, &download).await;
 
+            drop(updated_extracted);
+            drop(download);
             drop(install_lock);
 
             // Mark as installed
@@ -2716,8 +2781,6 @@ impl CanonicalManager {
             std::collections::BTreeSet::new();
 
         for p in packages {
-            fhir_versions.insert(p.fhir_version.clone());
-
             // Try to fetch real provenance; fall back to placeholders.
             // Returns `None` for both "no SQLite feature" and "no
             // provenance row" (custom backend or pre-P2 install).
@@ -2739,7 +2802,7 @@ impl CanonicalManager {
                 ),
             };
             #[cfg(feature = "sqlite")]
-            if let Some(sqlite) = self.storage.sqlite_backend() {
+            let fhir_version = if let Some(sqlite) = self.storage.sqlite_backend() {
                 let manifest = sqlite.package_manifest(&p.name, &p.version).await?;
                 deps.extend(
                     manifest
@@ -2747,7 +2810,16 @@ impl CanonicalManager {
                         .into_iter()
                         .map(|(n, v)| format!("{n}@{v}")),
                 );
-            }
+                // An NPM index may supply a default version absent from this archive.
+                manifest
+                    .fhir_versions
+                    .filter(|versions| !versions.contains(&fhir_version))
+                    .and_then(|versions| versions.into_iter().next())
+                    .unwrap_or(fhir_version)
+            } else {
+                fhir_version
+            };
+            fhir_versions.insert(fhir_version.clone());
             deps.sort_unstable();
             deps.dedup();
             let resolved = frozen::public_url(&resolved).unwrap_or_default();

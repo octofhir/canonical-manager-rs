@@ -6,6 +6,19 @@ versioning follows [Semver](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.19] — 2026-12-15
+
+### Fixed
+
+- Follow dependencies in the published archive on the first install even
+  when the registry index omits them, as for US Core 6.1.0 and 9.0.0.
+  Reject conflicting dependency pins and use the manifest's FHIR release
+  when registry metadata supplies a different default.
+- Allow frozen restores from the official registry's exact Simplifier
+  archive URL for the pinned package and version.
+- Restore missing JSON resources from the file store when an in-memory
+  extraction left only metadata in the package directory.
+
 ## [0.2.18] — 2026-12-15
 
 ### Added

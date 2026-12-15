@@ -27,27 +27,35 @@ fn key(package: &LockedPackage) -> String {
     format!("{}@{}", package.name, package.version)
 }
 
-impl CanonicalManager {
-    fn allowed_source(&self, raw: &str) -> bool {
-        if public_url(raw).as_deref() != Some(raw) {
-            return false;
-        }
-        let Ok(url) = Url::parse(raw) else {
-            return false;
-        };
-        let registry = &self.config.registry;
-        std::iter::once(&registry.url)
-            .chain(&registry.fallbacks)
-            .chain(registry.extra.iter().map(|r| &r.url))
-            .filter_map(|s| Url::parse(s).ok())
-            .any(|base| {
-                base.origin() == url.origin()
+fn allowed_source(registry: &crate::RegistryConfig, pin: &LockedPackage) -> bool {
+    let raw = pin.resolved.as_str();
+    if public_url(raw).as_deref() != Some(raw) {
+        return false;
+    }
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    std::iter::once(&registry.url)
+        .chain(&registry.fallbacks)
+        .chain(registry.extra.iter().map(|r| &r.url))
+        .filter_map(|s| Url::parse(s).ok())
+        .any(|base| {
+            // The official NPM index serves archives from this exact HTTPS
+            // endpoint. This exception does not trust other paths or mirrors.
+            (base.as_str() == "https://packages.fhir.org/"
+                && raw
+                    == format!(
+                        "https://packages.simplifier.net/{}/{}",
+                        pin.name, pin.version
+                    ))
+                || base.origin() == url.origin()
                     && url
                         .path()
                         .starts_with(&format!("{}/", base.path().trim_end_matches('/')))
-            })
-    }
+        })
+}
 
+impl CanonicalManager {
     /// Make a plan using the lock alone. Do not resolve any version using live metadata.
     fn frozen_plan<'a>(
         &self,
@@ -105,7 +113,7 @@ impl CanonicalManager {
                     "{id}: cannot verify a missing local override"
                 )));
             }
-            if !self.allowed_source(&pin.resolved) {
+            if !allowed_source(&self.config.registry, pin) {
                 return Err(drift(format!(
                     "{id}: expected a locked public artifact URL on a configured registry"
                 )));
@@ -304,4 +312,42 @@ async fn download_locked(client: &reqwest::Client, pin: &LockedPackage, path: &P
         return Err(drift(format!("{id}: archive integrity mismatch")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn official_artifact_host_is_scoped_to_the_exact_package() {
+        let official = crate::RegistryConfig::default();
+        let custom = crate::RegistryConfig {
+            url: "https://mirror.example".into(),
+            fallbacks: vec![],
+            ..Default::default()
+        };
+        let mut pin = LockedPackage {
+            name: "hl7.fhir.us.core".into(),
+            version: "9.0.0".into(),
+            resolved: "https://packages.simplifier.net/hl7.fhir.us.core/9.0.0".into(),
+            integrity: String::new(),
+            dependencies: vec![],
+            fhir_version: None,
+        };
+        assert!(allowed_source(&official, &pin));
+        assert!(!allowed_source(&custom, &pin));
+        for url in [
+            "http://packages.simplifier.net/hl7.fhir.us.core/9.0.0",
+            "https://packages.simplifier.net:8443/hl7.fhir.us.core/9.0.0",
+            "https://packages.simplifier.net.example/hl7.fhir.us.core/9.0.0",
+            "https://packages.simplifier.net/hl7.fhir.us.core/6.1.0",
+            "https://packages.simplifier.net/other/9.0.0",
+            "https://packages.simplifier.net/hl7.fhir.us.core/9.0.0/archive",
+            "https://packages.simplifier.net/hl7.fhir.us.core/9.0.0?signature=test",
+            "https://packages.simplifier.net/hl7.fhir.us.core/9.0.0#fragment",
+            "https://user@packages.simplifier.net/hl7.fhir.us.core/9.0.0",
+        ] {
+            pin.resolved = url.into();
+            assert!(!allowed_source(&official, &pin), "{url}");
+        }
+    }
 }

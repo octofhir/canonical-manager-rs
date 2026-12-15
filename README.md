@@ -295,11 +295,13 @@ The command checks the entire committed graph and installed subset before
 downloading anything. Missing packages must belong to the requested graph.
 It downloads each archive directly from the public URL pinned in the lock,
 under a configured registry, without metadata requests or redirects.
+For the default `https://packages.fhir.org` index this also allows the exact
+`https://packages.simplifier.net/<name>/<version>` URL for each pinned archive.
 All missing archives must pass SHA-512, identity, FHIR release and dependency
 checks before the packages enter the SQLite store. Frozen installs leave
 `fcm.lock` unchanged.
 
-For a clean restore, generate the lock with 0.2.18 or later. Earlier versions
+For a clean restore, use 0.2.19 or later. Versions before 0.2.18
 may have recorded a guessed endpoint. Missing local overrides, private URLs,
 signed query strings and custom stores cannot be restored this way. Existing
 local entries can be checked against their stored manifests without HTTP.

@@ -457,3 +457,184 @@ async fn frozen_verifies_all_archives_before_committing_any_package() {
         assert!(manager.list_packages().await.unwrap().is_empty(), "{case}");
     }
 }
+
+/// These US Core versions have dependencies in package/package.json but
+/// packages.fhir.org omits them from the npm metadata. No live registry here.
+#[tokio::test]
+async fn first_install_walks_archive_dependencies_and_replays_without_metadata() {
+    use octofhir_canonical_manager::CollectingCallback;
+    use serde_json::json;
+    use std::sync::Arc;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+    const US: &str = "hl7.fhir.us.core";
+    const CDC: &str = "us.cdc.phinvads";
+    const R4: &str = "hl7.fhir.r4.core";
+    for mode in [
+        "batch",
+        "simple",
+        "parallel",
+        "callback",
+        #[cfg(feature = "cli")]
+        "progress",
+    ] {
+        let version = if mode == "batch" || mode == "parallel" {
+            "9.0.0"
+        } else {
+            "6.1.0"
+        };
+        let registry = MockServer::start().await;
+        let url = registry.uri();
+        for (name, v, deps) in [
+            (US, version, json!({(CDC):"0.12.0"})),
+            (CDC, "0.12.0", json!({(R4):"4.0.1"})),
+            (R4, "4.0.1", json!({})),
+        ] {
+            let artifact = format!("/{name}/{v}");
+            Mock::given(path(format!("/{name}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "name":name, "versions":{(v):{"name":name,"version":v,
+                      "fhirVersions":["R4"],"dist":{"tarball":format!("{url}{artifact}")}
+                    }}
+                })))
+                .mount(&registry)
+                .await;
+            Mock::given(path(artifact))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(tarball(name, v, deps)))
+                .mount(&registry)
+                .await;
+        }
+        let make_manager = |root: &std::path::Path| {
+            let mut config = config_with_registry(root, url.clone());
+            config.registry.fallbacks.clear();
+            CanonicalManager::new(config)
+        };
+        let source = setup_test_env();
+        let manager = make_manager(source.path()).await.unwrap();
+        let package = PackageSpec {
+            name: US.into(),
+            version: version.into(),
+            priority: 1,
+            url: None,
+        };
+        match mode {
+            "batch" => manager
+                .install_packages_batch(vec![package.clone()])
+                .await
+                .unwrap(),
+            "simple" => manager.install_package(US, version).await.unwrap(),
+            "parallel" => manager
+                .install_packages_parallel(vec![package.clone()])
+                .await
+                .unwrap(),
+            "callback" => manager
+                .install_package_with_callback(US, version, Arc::new(CollectingCallback::new()))
+                .await
+                .unwrap(),
+            #[cfg(feature = "cli")]
+            "progress" => manager
+                .install_package_with_progress(
+                    US,
+                    version,
+                    &mut octofhir_canonical_manager::cli::ProgressContext::new(),
+                )
+                .await
+                .unwrap(),
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            manager.list_packages().await.unwrap().len(),
+            3,
+            "{mode} {version}"
+        );
+        manager.assert_package_complete(US, version).await.unwrap();
+        assert!(
+            manager
+                .package_dir(US, version)
+                .await
+                .unwrap()
+                .join("package/package.json")
+                .is_file()
+        );
+        manager.write_lockfile(source.path()).await.unwrap();
+        let lock = Lockfile::load_or_empty(source.path()).await.unwrap();
+        let parent = lock.packages.iter().find(|p| p.name == US).unwrap();
+        assert!(
+            lock.packages
+                .iter()
+                .all(|p| p.fhir_version.as_deref() == Some("4.0.1"))
+        );
+        assert_eq!(parent.dependencies, [format!("{CDC}@0.12.0")]);
+        assert_eq!(parent.resolved, format!("{url}/{US}/{version}"));
+        let count = registry.received_requests().await.unwrap().len();
+        let destination = setup_test_env();
+        let fresh = make_manager(destination.path()).await.unwrap();
+        fresh
+            .install_packages_batch_with_options(vec![package], frozen(source.path()))
+            .await
+            .unwrap();
+        fresh.assert_store_complete().await.unwrap();
+        let requests = registry.received_requests().await.unwrap();
+        let mut paths: Vec<_> = requests[count..]
+            .iter()
+            .map(|r| r.url.path().to_string())
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                format!("/{R4}/4.0.1"),
+                format!("/{US}/{version}"),
+                format!("/{CDC}/0.12.0")
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn first_install_rejects_unsafe_or_conflicting_archive_edges() {
+    use serde_json::json;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+    if should_skip_net() {
+        return;
+    }
+    for deps in [json!({(CHILD):"2.0.0"}), json!({"../outside":"1.0.0"})] {
+        let registry = MockServer::start().await;
+        let temp = setup_test_env();
+        let mut cfg = config_with_registry(temp.path(), registry.uri());
+        cfg.registry.fallbacks.clear();
+        let manager = CanonicalManager::new(cfg).await.unwrap();
+        Mock::given(path(format!("/{PACKAGE}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+              "name":PACKAGE, "versions":{(VERSION):{
+                "name":PACKAGE, "version":VERSION, "dependencies":{(CHILD): VERSION},
+                "dist":{"tarball":format!("{}/archive",registry.uri())}
+              }}
+            })))
+            .mount(&registry)
+            .await;
+        Mock::given(path("/archive"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_bytes(tarball(PACKAGE, VERSION, deps)),
+            )
+            .mount(&registry)
+            .await;
+        let err = manager
+            .install_packages_batch(one_spec())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, FcmError::Storage(StorageError::LockfileDrift { .. })),
+            "{err}"
+        );
+        assert!(manager.list_packages().await.unwrap().is_empty());
+        assert!(
+            registry
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|req| matches!(req.url.path(), "/test.package" | "/archive"))
+        );
+    }
+}

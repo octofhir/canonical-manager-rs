@@ -45,7 +45,7 @@ jobs:
       - name: Verify frozen, cyclic and concurrent installs with the local registry
         env:
           FCM_RUN_NET_TESTS: "1"
-        run: cargo test --locked --all-features --test integration_tests -- frozen_lockfile_tests dependency_cycle_tests concurrent_install_tests
+        run: cargo test --locked --all-features --test integration_tests -- frozen_lockfile_tests dependency_cycle_tests concurrent_install_tests package_dir_tests
 
   clippy:
     name: Clippy

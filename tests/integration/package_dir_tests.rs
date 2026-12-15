@@ -85,9 +85,21 @@ async fn installed_packages_have_a_folder() {
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
             .collect();
         assert!(
-            !resources.is_empty(),
+            resources
+                .iter()
+                .any(|f| f.file_name() == "StructureDefinition-test.json"),
             "resources laid out (workers = {workers})"
         );
+
+        // Earlier in-memory installs may have only package.json and .index.json.
+        let resource = folder.join("package/StructureDefinition-test.json");
+        let expected = std::fs::read(&resource).unwrap();
+        std::fs::remove_file(&resource).unwrap();
+        let auxiliary = folder.join("package/.index.json");
+        std::fs::write(&auxiliary, b"{}").unwrap();
+        manager.package_dir("test.package", "1.0.0").await.unwrap();
+        assert_eq!(std::fs::read(&resource).unwrap(), expected);
+        assert_eq!(std::fs::read(&auxiliary).unwrap(), b"{}");
 
         // The FHIR cache mirror finds it.
         let fhir_cache = temp_dir.path().join("fhir-packages");

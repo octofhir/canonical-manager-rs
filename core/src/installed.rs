@@ -26,6 +26,35 @@ pub(super) fn split_id(id: &str) -> Result<(&str, &str)> {
     Ok((name, version))
 }
 
+/// NPM indexes such as packages.fhir.org can omit dependencies present in
+/// package/package.json. Follow the same union we persist and verify offline.
+pub(super) fn archive_dependencies(
+    download: &crate::registry::PackageDownload,
+    extracted: &crate::package::ExtractedPackage,
+) -> Result<Vec<(String, String)>> {
+    let mut deps = std::collections::BTreeMap::new();
+    for (name, version) in download
+        .metadata
+        .dependencies
+        .iter()
+        .chain(&extracted.manifest.dependencies)
+    {
+        split_id(&format!("{name}@{version}"))?;
+        if let Some(previous) = deps.insert(name, version)
+            && previous != version
+        {
+            return Err(drift(format!(
+                "{}@{}: conflicting dependency {name} in registry and archive",
+                extracted.name, extracted.version
+            )));
+        }
+    }
+    Ok(deps
+        .into_iter()
+        .map(|(n, v)| (n.clone(), v.clone()))
+        .collect())
+}
+
 pub(super) fn check_graph(lock: &Lockfile) -> Result<()> {
     let mut keys = HashSet::new();
     for p in &lock.packages {

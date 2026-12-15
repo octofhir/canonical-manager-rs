@@ -6,6 +6,14 @@ versioning follows [Semver](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Terminate cyclic dependency walks through local overrides and registry
+  packages. Release a package's install lock before visiting its dependencies.
+- Use local manifests for CLI progress counts and load local overrides in
+  callback installs. Record registry provenance for callback installs so
+  their lockfiles include integrity and dependency information.
+
 ## [0.2.17] — 2026-12-15
 
 ### Fixed

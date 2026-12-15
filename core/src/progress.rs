@@ -248,6 +248,12 @@ impl InstallProgressContext {
         self.emit(InstallEvent::DependenciesResolved { packages });
     }
 
+    /// Local overrides have no download event, but still count as installed packages.
+    pub(crate) fn local_started(&mut self, package: &str, version: &str) {
+        self.current_package += 1;
+        self.storing(package, version);
+    }
+
     pub fn download_started(&mut self, package: &str, version: &str, total_bytes: Option<u64>) {
         self.current_package += 1;
         self.emit(InstallEvent::DownloadStarted {

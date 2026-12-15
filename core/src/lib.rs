@@ -1006,6 +1006,28 @@ impl CanonicalManager {
             .find(|p| p.name == name && p.version == version)
     }
 
+    /// Resolve from the same source used for installation, including CLI progress counts.
+    async fn dependencies_for(&self, name: &str, version: &str) -> Result<HashMap<String, String>> {
+        let Some(local) = self.find_local_package(name, version) else {
+            return Ok(self.registry_metadata(name, version).await?.dependencies);
+        };
+        let content = fs::read_to_string(local.path.join("package.json"))
+            .await
+            .map_err(|e| {
+                FcmError::Package(crate::error::PackageError::ExtractionFailed {
+                    message: format!(
+                        "Failed to read manifest for local package {name}@{version}: {e}"
+                    ),
+                })
+            })?;
+        let manifest: PackageManifest = serde_json::from_str(&content).map_err(|e| {
+            FcmError::Package(crate::error::PackageError::ExtractionFailed {
+                message: format!("Invalid manifest for local package {name}@{version}: {e}"),
+            })
+        })?;
+        Ok(manifest.dependencies)
+    }
+
     /// Install a FHIR package by name and version
     /// Enhanced with optimization components for faster installation
     #[tracing::instrument(name = "manager.install_package", skip(self), fields(pkg = %name, ver = %version))]
@@ -1160,32 +1182,7 @@ impl CanonicalManager {
                 return Ok(());
             }
 
-            // Prefer local package manifest when one is configured for
-            // this (name, version): its dependency set may differ from
-            // the registry-published version, and the install path uses
-            // the local files anyway.
-            let deps: HashMap<String, String> =
-                if let Some(local_spec) = self.find_local_package(name, version) {
-                    let manifest_path = local_spec.path.join("package.json");
-                    let manifest_content = fs::read_to_string(&manifest_path).await.map_err(|e| {
-                    FcmError::Package(crate::error::PackageError::ExtractionFailed {
-                        message: format!(
-                            "Failed to read manifest for local package {name}@{version}: {e}"
-                        ),
-                    })
-                })?;
-                    let manifest: PackageManifest = serde_json::from_str(&manifest_content)
-                        .map_err(|e| {
-                            FcmError::Package(crate::error::PackageError::ExtractionFailed {
-                                message: format!(
-                                    "Invalid manifest for local package {name}@{version}: {e}"
-                                ),
-                            })
-                        })?;
-                    manifest.dependencies
-                } else {
-                    self.registry_metadata(name, version).await?.dependencies
-                };
+            let deps = self.dependencies_for(name, version).await?;
 
             // Recursively collect dependencies first
             for (dep_name, dep_version) in &deps {
@@ -1221,6 +1218,24 @@ impl CanonicalManager {
             return Ok(());
         }
 
+        if let Some(local) = self.find_local_package(name, version) {
+            ctx.local_started(name, version);
+            let info = self
+                .load_from_directory(&local.path, Some(&package_key))
+                .await
+                .inspect_err(|e| ctx.error(Some(name), Some(version), &e.to_string()))?;
+            ctx.package_installed(name, version, info.resource_count);
+            installed.insert(package_key);
+            return Ok(());
+        }
+
+        let _install_lock = self.acquire_install_lock(name, version).await?;
+        if self.has_package_via_store(name, version).await? {
+            ctx.skipped(name, version, "already installed");
+            installed.insert(package_key);
+            return Ok(());
+        }
+
         let spec = PackageSpec {
             name: name.to_string(),
             version: version.to_string(),
@@ -1250,9 +1265,12 @@ impl CanonicalManager {
         // Extract
         ctx.extracting(name, version);
         let extractor = self.build_extractor(self.config.storage.cache_dir.clone());
-        let extracted = extractor.extract_package(download).await.inspect_err(|e| {
-            ctx.error(Some(name), Some(version), &e.to_string());
-        })?;
+        let extracted = extractor
+            .extract_package(download.clone())
+            .await
+            .inspect_err(|e| {
+                ctx.error(Some(name), Some(version), &e.to_string());
+            })?;
 
         let resource_count = extracted.resources.len();
         ctx.extracted(name, version, resource_count);
@@ -1305,6 +1323,7 @@ impl CanonicalManager {
             }
         }
 
+        self.record_provenance_after_install(&spec, &download).await;
         ctx.package_installed(name, version, resource_count);
         installed.insert(package_key);
 
@@ -1936,27 +1955,10 @@ impl CanonicalManager {
                     local_spec.path.display()
                 );
 
-                let manifest_path = local_spec.path.join("package.json");
-                let manifest_content = fs::read_to_string(&manifest_path).await.map_err(|e| {
-                    FcmError::Package(crate::error::PackageError::ExtractionFailed {
-                        message: format!(
-                            "Failed to read manifest for local package {}: {}",
-                            package_key, e
-                        ),
-                    })
-                })?;
-
-                let manifest: PackageManifest =
-                    serde_json::from_str(&manifest_content).map_err(|e| {
-                        FcmError::Package(crate::error::PackageError::ExtractionFailed {
-                            message: format!(
-                                "Invalid manifest for local package {}: {}",
-                                package_key, e
-                            ),
-                        })
-                    })?;
-
-                for (dep_name, dep_version) in manifest.dependencies.clone() {
+                // Mark the node before following edges. A back edge to this
+                // local package cannot be detected by the store until load completes.
+                installed.insert(package_key.clone());
+                for (dep_name, dep_version) in self.dependencies_for(name, version).await? {
                     debug!(
                         "Installing local dependency for {}: {}@{}",
                         package_key, dep_name, dep_version
@@ -1967,8 +1969,6 @@ impl CanonicalManager {
 
                 self.load_from_directory(&local_spec.path, Some(&package_key))
                     .await?;
-
-                installed.insert(package_key.clone());
                 info!(
                     "Package {} installed successfully from local directory",
                     package_key
@@ -1976,7 +1976,7 @@ impl CanonicalManager {
                 return Ok(());
             }
 
-            let _install_lock = self.acquire_install_lock(name, version).await?;
+            let install_lock = self.acquire_install_lock(name, version).await?;
 
             // Re-check storage under the cross-process lock — another
             // process may have completed this package while we waited.
@@ -2010,12 +2010,23 @@ impl CanonicalManager {
                 dependencies.len()
             );
 
-            // Install dependencies first
-            for (dep_name, dep_version) in dependencies {
-                debug!("Installing dependency: {}@{}", dep_name, dep_version);
-                self.install_package_simple_recursive(&dep_name, &dep_version, installed)
-                    .await?;
-            }
+            // Keep dependency-first ordering without holding one package's lock
+            // while waiting for another (e.g. simultaneous A → B and B → A).
+            installed.insert(package_key.clone());
+            let _install_lock = if dependencies.is_empty() {
+                install_lock
+            } else {
+                drop(install_lock);
+                for (dep_name, dep_version) in dependencies {
+                    self.install_package_simple_recursive(&dep_name, &dep_version, installed)
+                        .await?;
+                }
+                let lock = self.acquire_install_lock(name, version).await?;
+                if self.storage.has_package(name, version).await? {
+                    return Ok(());
+                }
+                lock
+            };
 
             debug!("Extracting package {}...", package_key);
             let extractor = self.build_extractor(self.config.storage.packages_dir.clone());
@@ -2039,7 +2050,6 @@ impl CanonicalManager {
             self.record_provenance_after_install(&spec, &download_for_provenance)
                 .await;
 
-            installed.insert(package_key.clone());
             info!(
                 "Package {} installed successfully (simplified mode)",
                 package_key
@@ -2074,11 +2084,7 @@ impl CanonicalManager {
             visited.insert(package_key);
             let mut total = 1; // Count this package
 
-            // Get dependencies
-            let metadata = self.registry_metadata(name, version).await?;
-
-            // Recursively count dependencies
-            for (dep_name, dep_version) in metadata.dependencies {
+            for (dep_name, dep_version) in self.dependencies_for(name, version).await? {
                 total += self
                     .count_packages_recursive(&dep_name, &dep_version, visited)
                     .await?;
@@ -2179,32 +2185,14 @@ impl CanonicalManager {
                     local_spec.path.display()
                 );
 
-                let manifest_path = local_spec.path.join("package.json");
-                let manifest_content = fs::read_to_string(&manifest_path).await.map_err(|e| {
-                    FcmError::Package(crate::error::PackageError::ExtractionFailed {
-                        message: format!(
-                            "Failed to read manifest for local package {}: {}",
-                            package_key, e
-                        ),
-                    })
-                })?;
-
-                let manifest: PackageManifest =
-                    serde_json::from_str(&manifest_content).map_err(|e| {
-                        FcmError::Package(crate::error::PackageError::ExtractionFailed {
-                            message: format!(
-                                "Invalid manifest for local package {}: {}",
-                                package_key, e
-                            ),
-                        })
-                    })?;
-
-                for (dep_name, dep_version) in manifest.dependencies.clone() {
+                // Mark the node before following edges. A back edge to this
+                // local package cannot be detected by the store until load completes.
+                installed.insert(package_key.clone());
+                for (dep_name, dep_version) in self.dependencies_for(name, version).await? {
                     debug!(
                         "Installing local dependency for {}: {}@{}",
                         package_key, dep_name, dep_version
                     );
-                    // Dependencies don't have URLs - they come from the registry
                     self.install_package_with_dependencies(
                         &dep_name,
                         &dep_version,
@@ -2216,8 +2204,6 @@ impl CanonicalManager {
 
                 self.load_from_directory(&local_spec.path, Some(&package_key))
                     .await?;
-
-                installed.insert(package_key.clone());
                 info!(
                     "Package {} installed successfully from local directory",
                     package_key
@@ -2227,11 +2213,8 @@ impl CanonicalManager {
 
             debug!("Installing package: {}@{} (url: {:?})", name, version, url);
 
-            // Per-(name, version) cross-process install lock. Held until
-            // the end of this Box::pin future so download → extract →
-            // add_package run uncontested. Recursive dep installs each
-            // grab their own lock.
-            let _install_lock = self.acquire_install_lock(name, version).await?;
+            // Serialize this download and store update, never the dependency walk.
+            let install_lock = self.acquire_install_lock(name, version).await?;
 
             // Re-check the trait store under the lock: another process
             // may have completed this package while we waited.
@@ -2313,11 +2296,12 @@ impl CanonicalManager {
             self.record_provenance_after_install(&spec, &download_for_provenance)
                 .await;
 
+            drop(install_lock);
+
             // Mark as installed
             installed.insert(package_key.clone());
 
             // Install dependencies recursively
-            // Dependencies don't have URLs - they come from the registry
             for (dep_name, dep_version) in dependencies {
                 info!("Installing dependency: {}@{}", dep_name, dep_version);
                 self.install_package_with_dependencies(&dep_name, &dep_version, None, installed)
@@ -2368,27 +2352,10 @@ impl CanonicalManager {
                 #[cfg(feature = "cli")]
                 Progress::step(&format!("Loading local package {package_key}"));
 
-                let manifest_path = local_spec.path.join("package.json");
-                let manifest_content = fs::read_to_string(&manifest_path).await.map_err(|e| {
-                    FcmError::Package(crate::error::PackageError::ExtractionFailed {
-                        message: format!(
-                            "Failed to read manifest for local package {}: {}",
-                            package_key, e
-                        ),
-                    })
-                })?;
-
-                let manifest: PackageManifest =
-                    serde_json::from_str(&manifest_content).map_err(|e| {
-                        FcmError::Package(crate::error::PackageError::ExtractionFailed {
-                            message: format!(
-                                "Invalid manifest for local package {}: {}",
-                                package_key, e
-                            ),
-                        })
-                    })?;
-
-                for (dep_name, dep_version) in manifest.dependencies.clone() {
+                // Mark the node before following edges. A back edge to this
+                // local package cannot be detected by the store until load completes.
+                installed.insert(package_key.clone());
+                for (dep_name, dep_version) in self.dependencies_for(name, version).await? {
                     self.install_package_with_dependencies_and_progress(
                         &dep_name,
                         &dep_version,
@@ -2400,10 +2367,7 @@ impl CanonicalManager {
 
                 self.load_from_directory(&local_spec.path, Some(&package_key))
                     .await?;
-
-                installed.insert(package_key.clone());
-                #[cfg(feature = "cli")]
-                Progress::step(&format!("✓ Installed local package {package_key}"));
+                progress.increment(&format!("Installed local package {package_key}"));
                 info!(
                     "Package {} installed successfully from local directory",
                     package_key
@@ -2416,7 +2380,7 @@ impl CanonicalManager {
 
             debug!("Installing package: {}@{}", name, version);
 
-            let _install_lock = self.acquire_install_lock(name, version).await?;
+            let install_lock = self.acquire_install_lock(name, version).await?;
 
             if self.storage.has_package(name, version).await? {
                 debug!(
@@ -2508,6 +2472,8 @@ impl CanonicalManager {
             // Keep CLI installs in sync with batch installs, including the
             // optional cross-tool FHIR cache and the source for fcm.lock.
             self.record_provenance_after_install(&spec, &download).await;
+
+            drop(install_lock);
 
             // Mark as installed
             installed.insert(package_key.clone());

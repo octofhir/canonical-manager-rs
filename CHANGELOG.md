@@ -6,6 +6,35 @@ versioning follows [Semver](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.17] — 2026-12-15
+
+### Fixed
+
+- Rank named canonical matches by package priority and resource version.
+  Mixed version formats now rank consistently across storage row orders.
+- Treat complete SemVer pins as complete versions. Apply the same version
+  path fallback policy to pinned and FHIR release scoped lookups.
+
+### Changed
+
+- Batch resolution reuses identical successful lookups within a call.
+  Results retain input order and independent ownership. Misses are retried.
+  Search metrics count actual lookups.
+
+## [0.2.16]
+
+### Added
+
+- Resolve logical IDs within an installed package or a FHIR release.
+- Share parsed resources through an optional bounded cache and expose
+  resource version ordering to custom storage adapters.
+
+### Fixed
+
+- Honor pinned dependency versions across registry fallbacks and prefer
+  exact pinned canonical matches over version paths.
+- Mirror installs to the standard shared FHIR package layout when enabled.
+
 ## [0.2.15] — 2026-11-17
 
 ### Fixed

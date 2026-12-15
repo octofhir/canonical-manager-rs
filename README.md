@@ -303,6 +303,24 @@ leftovers in a restored store. With the example configuration, cache
 `fcm.toml` and `fcm.lock`. After an intentional dependency change, repeat
 the first three commands in a clean project store and review the diff.
 
+### Compare two implementation guide releases
+
+The version after `|` in a canonical URL selects a resource's business
+version. Two releases of an implementation guide can publish different
+content under the same URL and business version.
+
+For a comparison, create two project directories with separate `fcm.toml`,
+`fcm.lock`, `packages_dir` and `cache_dir` paths. Pin each guide release
+and verify its dependency graph using the frozen install above. Leave
+`fhir_cache_compat` disabled to keep these installs local to the projects.
+
+In Rust, open one manager per store. Resolve each resource and its
+dependencies through the corresponding manager. Keep any resolution
+cache scoped to that manager. Report the selected package name and
+version from `ResolvedResource::package_info` alongside each result.
+A missing dependency on one side should remain unresolved even if the
+other project has a matching URL.
+
 ### Configuration Options
 
 #### Registry Settings

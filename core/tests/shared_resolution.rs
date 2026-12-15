@@ -136,3 +136,40 @@ async fn batch_reuses_only_successful_identical_requests_within_one_call() {
         "3.0.0"
     );
 }
+
+#[tokio::test]
+async fn independent_stores_isolate_package_releases_even_with_identical_business_pins() {
+    let (old_root, old) = fixture().await;
+    let (new_root, new) = fixture().await;
+    let pin = format!("{A}|1.0.0");
+    for (root, manager, release) in [(&old_root, &old, "6.1.0"), (&new_root, &new, "9.0.0")] {
+        let dir = root.path().join("input");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            json!({"name":"test.terms","version":release,"fhirVersions":["4.0.1"]}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("a.json"),
+            json!({"resourceType":"ValueSet","id":"a","url":A,"version":"1.0.0","description":release}).to_string(),
+        ).unwrap();
+        manager.load_from_directory(&dir, None).await.unwrap();
+    }
+
+    let old_cache = old.resolution_cache(2);
+    let new_cache = new.resolution_cache(2);
+    for key in [A, &pin, A, &pin] {
+        let (left, right) = tokio::join!(old.resolve(key), new.resolve(key));
+        let (cached_left, cached_right) =
+            tokio::join!(old_cache.resolve(key), new_cache.resolve(key));
+        for (answer, cached, release) in [
+            (left.unwrap(), cached_left.unwrap(), "6.1.0"),
+            (right.unwrap(), cached_right.unwrap(), "9.0.0"),
+        ] {
+            assert_eq!(answer.package_info.version, release);
+            assert_eq!(answer.resource.content["description"], release);
+            assert_eq!(answer.resource.content, cached.resource.content);
+        }
+    }
+}

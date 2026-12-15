@@ -3158,22 +3158,12 @@ impl CanonicalManager {
         Ok(())
     }
 
-    /// Batch resolve multiple canonical URLs
+    /// Resolve canonicals in input order, omitting failed lookups.
+    /// Identical URLs (including pins) reuse the first success within this call.
+    /// Results are independently owned. Only actual lookups enter search metrics.
     pub async fn batch_resolve(&self, urls: &[String]) -> Result<Vec<resolver::ResolvedResource>> {
         info!("Batch resolving {} URLs", urls.len());
-
-        let mut results = Vec::new();
-        for url in urls {
-            match self.resolve(url).await {
-                Ok(resolved) => results.push(resolved),
-                Err(e) => {
-                    // For batch operations, we continue processing even if one fails
-                    tracing::warn!("Failed to resolve {}: {}", url, e);
-                }
-            }
-        }
-
-        Ok(results)
+        Ok(resolver::batch_successes(urls, |url| self.resolve(url)).await)
     }
 
     /// Get optimization performance metrics

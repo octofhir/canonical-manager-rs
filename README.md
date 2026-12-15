@@ -383,6 +383,15 @@ manager.load_from_directory(Path::new("/path/to/package"), Some("my.package@1.0.
 manager.load_resources_from_directory(Path::new("/path/to/resources"), "my.namespace").await?;
 ```
 
+### Resolve a batch of canonicals
+
+On `main`, `manager.batch_resolve(&urls).await?` reuses the first successful
+lookup for each identical input within the batch. Version pins are part of
+the key. The returned resources remain independently owned and keep input
+order, including duplicates. Failed lookups are omitted and a later duplicate
+will retry. Search metrics count actual lookups. A new batch reads storage
+again.
+
 ### Share parsed resources across repeated lookups
 
 Version 0.2.16 includes the optional in-memory cache. Keep one cache

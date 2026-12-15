@@ -239,6 +239,34 @@ pub enum ResolutionPath {
     FuzzyMatch { similarity: f64 },
 }
 
+/// Keep only positions into the owned output. Borrow the full input keys
+/// so pinned and unpinned requests never collide. A failed read leaves
+/// the entry vacant, allowing retries after transient backend errors.
+pub(crate) async fn batch_successes<'a, F>(
+    urls: &'a [String],
+    resolve: impl Fn(&'a str) -> F,
+) -> Vec<ResolvedResource>
+where
+    F: Future<Output = Result<ResolvedResource>>,
+{
+    use std::collections::hash_map::Entry;
+    let mut results: Vec<ResolvedResource> = Vec::new();
+    let mut positions: HashMap<&str, usize> = HashMap::new();
+    for url in urls {
+        match positions.entry(url.as_str()) {
+            Entry::Occupied(slot) => results.push(results[*slot.get()].clone()),
+            Entry::Vacant(slot) => match resolve(url).await {
+                Ok(resource) => {
+                    slot.insert(results.len());
+                    results.push(resource);
+                }
+                Err(error) => warn!("Failed to resolve URL {url}: {error}"),
+            },
+        }
+    }
+    results
+}
+
 impl CanonicalResolver {
     /// Creates a new canonical resolver with default configuration.
     ///
@@ -821,9 +849,9 @@ impl CanonicalResolver {
 
     /// Resolves multiple canonical URLs in a single operation.
     ///
-    /// Attempts to resolve each URL independently, returning all successful
-    /// resolutions. Failed resolutions are logged but do not prevent other
-    /// URLs from being resolved.
+    /// Returns successful resolutions in input order, with independent copies
+    /// for duplicates. Identical URLs reuse the first successful lookup within
+    /// this call. Failed resolutions are logged and may be retried.
     ///
     /// # Arguments
     ///
@@ -852,20 +880,9 @@ impl CanonicalResolver {
     pub async fn batch_resolve(&self, urls: &[String]) -> Result<Vec<ResolvedResource>> {
         info!("Batch resolving {} URLs", urls.len());
 
-        let mut results = Vec::new();
-        let mut errors = Vec::new();
+        let results = batch_successes(urls, |url| self.resolve(url)).await;
 
-        for url in urls {
-            match self.resolve(url).await {
-                Ok(resolved) => results.push(resolved),
-                Err(e) => {
-                    warn!("Failed to resolve URL {}: {}", url, e);
-                    errors.push((url.clone(), e));
-                }
-            }
-        }
-
-        if results.is_empty() && !errors.is_empty() {
+        if results.is_empty() && !urls.is_empty() {
             return Err(ResolutionError::CanonicalUrlNotFound {
                 url: format!("Batch resolution failed for all {} URLs", urls.len()),
             }

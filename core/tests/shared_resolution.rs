@@ -10,7 +10,8 @@ const C: &str = "https://example.org/ValueSet/c";
 
 async fn fixture() -> (tempfile::TempDir, CanonicalManager) {
     let root = tempfile::tempdir().unwrap();
-    let config = FcmConfig::test_config(root.path());
+    let mut config = FcmConfig::test_config(root.path());
+    config.optimization.enable_metrics = true;
     let storage = Arc::new(SqliteStorage::new(config.storage.clone()).await.unwrap());
     let manager = CanonicalManager::new_with_storage(config, storage.clone(), storage)
         .await
@@ -75,4 +76,63 @@ async fn concurrent_lookups_share_bodies_and_respect_lru_capacity() {
         &uncached.resolve(A).await.unwrap(),
         &uncached.resolve(A).await.unwrap()
     ));
+}
+
+#[tokio::test]
+async fn batch_reuses_only_successful_identical_requests_within_one_call() {
+    let (root, manager) = fixture().await;
+    install(&root, &manager, "1.0.0").await;
+    install(&root, &manager, "2.0.0").await;
+    let missing = format!("{A}|9.0.0");
+    let pinned = format!("{A}|1.0.0");
+    let urls = [
+        A.to_owned(),
+        missing.clone(),
+        B.to_owned(),
+        pinned.clone(),
+        A.to_owned(),
+        missing.clone(),
+        pinned,
+    ];
+    let before = manager
+        .get_performance_metrics()
+        .await
+        .unwrap()
+        .search_operations
+        .searches_performed;
+    let mut results = manager.batch_resolve(&urls).await.unwrap();
+    let reads = manager
+        .get_performance_metrics()
+        .await
+        .unwrap()
+        .search_operations
+        .searches_performed
+        - before;
+    assert_eq!(reads, 5, "three distinct successes and two failed attempts");
+    assert_eq!(
+        results
+            .iter()
+            .map(|r| (
+                r.resource.id.as_str(),
+                r.resource.version.as_deref().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("a", "2.0.0"),
+            ("b", "2.0.0"),
+            ("a", "1.0.0"),
+            ("a", "2.0.0"),
+            ("a", "1.0.0")
+        ]
+    );
+    results[0].resource.content["id"] = json!("changed");
+    assert_eq!(results[3].resource.content["id"], "a");
+    assert!(manager.batch_resolve(&[missing]).await.unwrap().is_empty());
+    install(&root, &manager, "3.0.0").await;
+    assert_eq!(
+        manager.batch_resolve(&urls).await.unwrap()[0]
+            .resource
+            .content["version"],
+        "3.0.0"
+    );
 }

@@ -209,3 +209,85 @@ async fn stale_index_and_invalid_references_do_not_return_an_unrelated_resource(
         ));
     }
 }
+
+#[tokio::test]
+async fn version_path_lookup_requires_a_version_and_respects_the_fhir_release() {
+    let root = tempfile::tempdir().unwrap();
+    let config = FcmConfig::test_config(root.path());
+    let storage = Arc::new(SqliteStorage::new(config.storage.clone()).await.unwrap());
+    let resolver = octofhir_canonical_core::CanonicalResolver::new(storage.clone()).await;
+    let manager = CanonicalManager::new_with_storage(config, storage.clone(), storage)
+        .await
+        .unwrap();
+    let base = "https://example.org/ValueSet/colors";
+    let path = write_package(
+        root.path(),
+        "1.0.0",
+        "4.0.1",
+        &[
+            json!({"resourceType":"ValueSet","id":"legacy","url":format!("{base}/1.2.0")}),
+            json!({"resourceType":"ValueSet","id":"child","url":format!("{base}/child")}),
+            json!({"resourceType":"ValueSet","id":"conflict","url":format!("{base}/2.0.0"),"version":"3.0.0"}),
+        ],
+    );
+    manager.load_from_directory(&path, None).await.unwrap();
+    let pin = format!("{base}|1.2.0");
+    for result in [
+        resolver.resolve_with_version(base, "1.2.0").await,
+        resolver.resolve(&pin).await,
+        resolver.resolve_with_fhir_version(&pin, "4.0.1").await,
+    ] {
+        let resource = result.unwrap().resource;
+        assert_eq!(resource.id, "legacy");
+        assert_eq!(resource.version, None);
+    }
+    assert!(
+        resolver
+            .resolve_with_fhir_version(&pin, "5.0.0")
+            .await
+            .is_err()
+    );
+    for version in ["child", "2.0.0", "1.2"] {
+        assert!(
+            resolver.resolve_with_version(base, version).await.is_err(),
+            "{version}"
+        );
+        assert!(
+            resolver
+                .resolve(&format!("{base}|{version}"))
+                .await
+                .is_err(),
+            "{version}"
+        );
+    }
+    let path = write_package(
+        root.path(),
+        "1.1.0",
+        "4.0.1",
+        &[
+            json!({"resourceType":"ValueSet","id":"exact","url":base,"version":"1.2.0"}),
+            json!({"resourceType":"ValueSet","id":"label","url":base,"version":"child"}),
+        ],
+    );
+    manager.load_from_directory(&path, None).await.unwrap();
+    for (version, id) in [("1.2.0", "exact"), ("child", "label")] {
+        assert_eq!(
+            resolver
+                .resolve_with_version(base, version)
+                .await
+                .unwrap()
+                .resource
+                .id,
+            id
+        );
+        assert_eq!(
+            resolver
+                .resolve(&format!("{base}|{version}"))
+                .await
+                .unwrap()
+                .resource
+                .id,
+            id
+        );
+    }
+}

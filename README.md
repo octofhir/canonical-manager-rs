@@ -519,6 +519,15 @@ search, installation, lockfiles, content storage and tar extraction.
 2. **Version Fallback**: Find latest version of base URL
 3. **Fuzzy Matching**: trigram index over canonical URLs for typo tolerance (`fuzzy-search` feature)
 
+On `main`, `resolve("https://example.org/ValueSet/colors|1.2.0")` and
+`resolve_with_version("https://example.org/ValueSet/colors", "1.2.0")`
+both prefer an exact canonical with that business version. A resource
+published at `https://example.org/ValueSet/colors/1.2.0` without a
+`version` field can satisfy the same request. The original JSON remains
+unchanged. This fallback requires an exact version-shaped path segment
+and respects the requested FHIR release. A child named `draft` cannot
+supply a missing version, but an explicit `"version": "draft"` can match.
+
 ### Search Capabilities
 - Full-text search with inverted text index
 - Filter by resource type, package, URL patterns

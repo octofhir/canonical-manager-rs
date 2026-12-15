@@ -476,7 +476,12 @@ impl CanonicalResolver {
         // fuzzy or fallback steps below.
         if let Some(ver) = parsed.version {
             if let Some(resource_index) = self
-                .resolve_with_version_candidates(&base, &ver, None)
+                .resolve_with_version_candidates(
+                    &base,
+                    &ver,
+                    None,
+                    &self.resolution_config.version_preference,
+                )
                 .await?
             {
                 debug!("Resolved via version-specific selection");
@@ -635,8 +640,12 @@ impl CanonicalResolver {
         base_canonical: &str,
         desired: &PackageVersion,
         fhir_version: Option<&str>,
+        preference: &VersionPreference,
     ) -> Result<Option<ResourceIndex>> {
-        let preference = &self.resolution_config.version_preference;
+        // Infer a missing business version only from a complete matching
+        // path segment. An ordinary child name is never a version path.
+        let path_pin =
+            looks_like_version(&desired.original) && !base_canonical.contains(['?', '#']);
         let compatible = match (preference, &desired.semver) {
             (VersionPreference::Compatible, Some(want)) => {
                 semver::VersionReq::parse(&format!("^{want}")).ok()
@@ -646,9 +655,23 @@ impl CanonicalResolver {
         // Never treat a complete SemVer pin as a dotted prefix. For example,
         // a full prerelease like 1.0.0-beta must not select 1.0.0-beta.2.
         let partial = desired.semver.is_none() && !matches!(preference, VersionPreference::Exact);
-        let quality = |version: &str| {
+        let quality = |item: &ResourceIndex| {
+            let on_path = path_pin
+                && item.canonical_url.trim_end_matches('/').rsplit('/').next()
+                    == Some(desired.original.as_str());
+            let Some(version) = item.version.as_deref() else {
+                return on_path.then_some(4);
+            };
             if version == desired.original {
-                Some(3)
+                // Prefer the exact canonical, then its matching version path.
+                // A path-only pin ranks below both and above a different path.
+                Some(if item.canonical_url == base_canonical {
+                    6
+                } else if on_path {
+                    5
+                } else {
+                    3
+                })
             } else if partial
                 && version
                     .strip_prefix(desired.original.as_str())
@@ -675,14 +698,7 @@ impl CanonicalResolver {
                 item.matches_base(base_canonical)
                     && fhir_version.is_none_or(|v| item.fhir_version == v)
             })
-            .filter_map(|item| {
-                let score = quality(item.version.as_deref()?)?;
-                // A version path is a fallback identity. Never let one
-                // shadow the requested URL and exact business version.
-                let exact = item.canonical_url == base_canonical
-                    && item.version.as_deref() == Some(desired.original.as_str());
-                Some(((exact, score), item))
-            })
+            .filter_map(|item| quality(&item).map(|score| (score, item)))
             .max_by(|(qa, a), (qb, b)| qa.cmp(qb).then_with(|| self.compare_candidates(a, b)))
             .map(|(_, item)| item))
     }
@@ -725,39 +741,14 @@ impl CanonicalResolver {
             canonical_url, version
         );
 
-        // First try with version-specific URL if not already included
-        let versioned_url =
-            if canonical_url.trim_end_matches('/').rsplit('/').next() == Some(version) {
-                canonical_url.to_string()
-            } else {
-                format!("{}/{}", canonical_url.trim_end_matches('/'), version)
-            };
-
-        // One prefix read covers the canonical and its version paths.
-        // A version stated in the requested path can stand in for a missing
-        // business version, but never overrides a contradictory one.
         if let Some(resource_index) = self
-            .storage
-            .find_by_base_url(canonical_url)
+            .resolve_with_version_candidates(
+                canonical_url,
+                &PackageVersion::parse(version),
+                None,
+                &VersionPreference::Exact,
+            )
             .await?
-            .into_iter()
-            .filter_map(|item| {
-                let declared = item.version.as_deref();
-                let rank = if item.canonical_url == canonical_url && declared == Some(version) {
-                    3
-                } else if item.canonical_url == versioned_url
-                    && declared.is_none_or(|v| v == version)
-                {
-                    2
-                } else if item.matches_base(canonical_url) && declared == Some(version) {
-                    1
-                } else {
-                    return None;
-                };
-                Some((rank, item))
-            })
-            .max_by(|(qa, a), (qb, b)| qa.cmp(qb).then_with(|| self.compare_candidates(a, b)))
-            .map(|(_, item)| item)
         {
             return self
                 .build_resolved_resource(canonical_url, resource_index, ResolutionPath::ExactMatch)
@@ -799,7 +790,12 @@ impl CanonicalResolver {
         let base = &parsed.canonical;
         if let Some(version) = &parsed.version {
             let resource_index = self
-                .resolve_with_version_candidates(base, version, Some(fhir_version))
+                .resolve_with_version_candidates(
+                    base,
+                    version,
+                    Some(fhir_version),
+                    &self.resolution_config.version_preference,
+                )
                 .await?
                 .ok_or_else(|| ResolutionError::CanonicalUrlNotFound {
                     url: format!("{canonical_url} (FHIR version: {fhir_version})"),
